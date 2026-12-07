@@ -1,0 +1,24 @@
+[package]
+name = "anigruv"
+version = "0.1.0"
+description = "Gruvbox-themed desktop GUI for ani-cli with a Rust core backend"
+authors = ["AniGruv Contributors"]
+edition = "2021"
+
+[lib]
+name = "anigruv_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+regex = "1"
+dirs = "5"
+urlencoding = "2"
+chrono = { version = "0.4", features = ["serde"] }

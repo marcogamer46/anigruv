@@ -1,0 +1,103 @@
+export type ThemeMode = 'dark' | 'light';
+export type AudioMode = 'sub' | 'dub';
+export type QualityPref = 'best' | '1080p' | '720p' | '480p' | '360p';
+export type PlayerBackend = 'builtin' | 'mpv' | 'vlc';
+export type CatalogTab = 'trending' | 'popular' | 'airing';
+export type NavView = 'discover' | 'history' | 'schedule' | 'settings';
+
+export interface AnimeTitle {
+  english: string | null;
+  romaji: string;
+  native?: string | null;
+}
+
+export interface AiringInfo {
+  episode: number;
+  timeUntilAiring: number;
+  airingAt: number;
+}
+
+export interface AnimeItem {
+  id: number; // AniList ID
+  malId: number | null;
+  miruroId?: string | null;
+  title: AnimeTitle;
+  displayTitle: string;
+  coverImage: string;
+  bannerImage: string | null;
+  description: string;
+  episodes: number | null;
+  duration: number | null;
+  status: string;
+  seasonYear: number | null;
+  season: string | null;
+  format: string | null;
+  averageScore: number | null;
+  genres: string[];
+  nextAiringEpisode: AiringInfo | null;
+  trailerUrl: string | null;
+  trailerThumbnail: string | null;
+}
+
+export interface StreamSource {
+  quality: string;
+  server: string;
+  url: string;
+  referer: string;
+  origin: string;
+  isHls: boolean;
+  audioUrl?: string;
+  subtitleUrl?: string;
+}
+
+export interface StreamResolution {
+  ok: boolean;
+  cloudflareBlocked?: boolean;
+  message?: string;
+  sources: StreamSource[];
+  selected: StreamSource | null;
+  cliCommand: string;
+}
+
+export interface SkipInterval {
+  skipType: 'op' | 'ed' | 'recap' | 'mixed-op' | 'mixed-ed';
+  startTime: number;
+  endTime: number;
+  episodeLength: number;
+}
+
+export interface HistoryEntry {
+  anilistId: number;
+  malId: number | null;
+  title: string;
+  coverImage: string;
+  episode: number;
+  totalEpisodes: number | null;
+  mode: AudioMode;
+  progressSeconds: number;
+  durationSeconds: number;
+  updatedAt: string;
+}
+
+export interface ScheduleItem {
+  id: string;
+  title: string;
+  route: string;
+  status: string;
+  year: number | null;
+  airingDay?: string;
+  nextSubEpisode?: number;
+  nextSubTime?: string;
+  nextDubEpisode?: number;
+  nextDubTime?: string;
+}
+
+export interface AppSettings {
+  mode: AudioMode;
+  quality: QualityPref;
+  playerBackend: PlayerBackend;
+  autoSkipIntro: boolean;
+  autoNextEpisode: boolean;
+  downloadDir: string;
+  mpvFlags: string;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "AniGruv",
+  "description": "A Gruvbox-themed desktop and web GUI for ani-cli powered by a Rust core, featuring Light and Dark Gruvbox palettes, a custom HLS player with AniSkip intro skipping, watch history, and Windows/Linux builds.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

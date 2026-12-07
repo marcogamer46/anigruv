@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AniGruv — Gruvbox Anime Desktop & Web GUI</title>
+    <meta name="description" content="A Gruvbox-themed desktop and web GUI for ani-cli powered by a Rust core, featuring Light and Dark Gruvbox palettes, a custom HLS player with AniSkip intro skipping, watch history, and Windows/Linux builds." />
+    <meta property="og:title" content="AniGruv — Gruvbox Anime Desktop & Web GUI" />
+    <meta property="og:description" content="A Gruvbox-themed desktop and web GUI for ani-cli powered by a Rust core, featuring Light and Dark Gruvbox palettes, a custom HLS player with AniSkip intro skipping, watch history, and Windows/Linux builds." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('anigruv-theme');
+          if (saved === 'light') {
+            document.documentElement.classList.remove('dark');
+          } else {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="antialiased selection:bg-[#d65d0e]/30 selection:text-inherit">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
