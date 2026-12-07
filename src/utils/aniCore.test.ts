@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildSearchCandidates,
+  clampSeekTime,
   formatCountdownSeconds,
   formatPlayerTime,
   getActiveSkipInterval,
@@ -91,4 +92,12 @@ test('buildSearchCandidates and pickBestAnimeSlug match base season and dub clea
     pickBestAnimeSlug(candidates, 'Frieren: Beyond Journey’s End', 'dub')?.slug,
     'frieren-beyond-journey-s-end-dub'
   );
+});
+
+test('clampSeekTime skips forward/back 10s and clamps within media bounds', () => {
+  assert.equal(clampSeekTime(35, 10, 1440), 45);
+  assert.equal(clampSeekTime(35, -10, 1440), 25);
+  assert.equal(clampSeekTime(4, -10, 1440), 0);
+  assert.equal(clampSeekTime(1435, 10, 1440), 1440);
+  assert.equal(clampSeekTime(12, 10, 0), 22);
 });

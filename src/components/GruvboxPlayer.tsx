@@ -12,6 +12,7 @@ import {
   PictureInPicture2,
   Play,
   RotateCcw,
+  RotateCw,
   Subtitles,
   Volume2,
   VolumeX,
@@ -32,6 +33,7 @@ import {
   resolveStream,
 } from '../services/api';
 import {
+  clampSeekTime,
   formatPlayerTime,
   getActiveSkipInterval,
   selectStreamQuality,
@@ -91,6 +93,9 @@ export function GruvboxPlayer({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [desktopFeedback, setDesktopFeedback] = useState<string | null>(null);
+  const [seekCue, setSeekCue] = useState<{ side: 'left' | 'right'; seconds: number; key: number } | null>(null);
+  const seekCueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeSkip = useMemo(
     () => getActiveSkipInterval(skipIntervals, currentTime),
@@ -235,8 +240,52 @@ export function GruvboxPlayer({
   const seekBy = useCallback((delta: number) => {
     const video = videoRef.current;
     if (!video) return;
-    video.currentTime = Math.max(0, Math.min(video.duration || 0, video.currentTime + delta));
+    const next = clampSeekTime(video.currentTime, delta, video.duration);
+    video.currentTime = next;
+    setCurrentTime(next);
+
+    const side: 'left' | 'right' = delta < 0 ? 'left' : 'right';
+    setSeekCue((prev) => {
+      const sameSide = prev && prev.side === side;
+      return {
+        side,
+        seconds: (sameSide ? prev.seconds : 0) + Math.abs(delta),
+        key: Date.now(),
+      };
+    });
+    if (seekCueTimerRef.current) clearTimeout(seekCueTimerRef.current);
+    seekCueTimerRef.current = setTimeout(() => {
+      setSeekCue(null);
+    }, 750);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (seekCueTimerRef.current) clearTimeout(seekCueTimerRef.current);
+      if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+    };
+  }, []);
+
+  const handleVideoSurfaceClick = useCallback(
+    (e: React.MouseEvent<HTMLVideoElement>) => {
+      if (e.detail >= 2) {
+        if (clickTimerRef.current) {
+          clearTimeout(clickTimerRef.current);
+          clickTimerRef.current = null;
+        }
+        const rect = e.currentTarget.getBoundingClientRect();
+        const isLeftHalf = e.clientX - rect.left < rect.width / 2;
+        seekBy(isLeftHalf ? -10 : 10);
+        return;
+      }
+      if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = setTimeout(() => {
+        togglePlay();
+        clickTimerRef.current = null;
+      }, 180);
+    },
+    [seekBy, togglePlay]
+  );
 
   const handleSkipInterval = useCallback(() => {
     if (!activeSkip || !videoRef.current) return;
@@ -410,7 +459,7 @@ export function GruvboxPlayer({
                   crossOrigin="anonymous"
                   className="w-full h-full object-contain bg-black"
                   playsInline
-                  onClick={togglePlay}
+                  onClick={handleVideoSurfaceClick}
                   onPlay={() => setIsPlaying(true)}
                   onPause={() => setIsPlaying(false)}
                   onLoadedMetadata={(e) => {
@@ -444,6 +493,26 @@ export function GruvboxPlayer({
                     />
                   )}
                 </video>
+
+                {/* YouTube-style +/-10s Seek Feedback Indicator */}
+                {seekCue && (
+                  <div
+                    key={seekCue.key}
+                    aria-live="polite"
+                    className={`pointer-events-none absolute top-1/2 -translate-y-1/2 z-20 flex flex-col items-center justify-center gap-1 px-5 py-3 rounded-xl bg-[#1d2021]/80 border border-[#504945] text-[#fbf1c7] backdrop-blur-sm ${
+                      seekCue.side === 'left' ? 'left-[14%]' : 'right-[14%]'
+                    }`}
+                  >
+                    {seekCue.side === 'left' ? (
+                      <RotateCcw className="w-6 h-6 text-[#fe8019]" aria-hidden="true" />
+                    ) : (
+                      <RotateCw className="w-6 h-6 text-[#fe8019]" aria-hidden="true" />
+                    )}
+                    <span className="text-xs font-mono font-bold tabular-nums">
+                      {seekCue.side === 'left' ? `-${seekCue.seconds}s` : `+${seekCue.seconds}s`}
+                    </span>
+                  </div>
+                )}
 
                 {/* AniSkip Floating Skip Button */}
                 {activeSkip && (
@@ -506,6 +575,28 @@ export function GruvboxPlayer({
                         className="inline-flex items-center justify-center w-9 h-9 rounded-lg hover:bg-[#3c3836] text-[#fbf1c7] cursor-pointer"
                       >
                         {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-current" />}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => seekBy(-10)}
+                        aria-label="Rewind 10 seconds"
+                        title="Back 10s (J or Left Arrow)"
+                        className="inline-flex items-center gap-1 h-9 px-2 rounded-lg hover:bg-[#3c3836] text-[#ebdbb2] hover:text-[#fbf1c7] transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span className="text-[11px] font-mono font-semibold tabular-nums">10</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => seekBy(10)}
+                        aria-label="Skip forward 10 seconds"
+                        title="Skip 10s (L or Right Arrow)"
+                        className="inline-flex items-center gap-1 h-9 px-2 rounded-lg hover:bg-[#3c3836] text-[#ebdbb2] hover:text-[#fbf1c7] transition-colors cursor-pointer"
+                      >
+                        <span className="text-[11px] font-mono font-semibold tabular-nums">10</span>
+                        <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
 
                       <button

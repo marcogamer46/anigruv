@@ -107,6 +107,15 @@ export function formatPlayerTime(seconds: number): string {
   return `${pad(mins)}:${pad(secs)}`;
 }
 
+export function clampSeekTime(currentTime: number, deltaSeconds: number, duration: number): number {
+  const safeCurrent = Number.isFinite(currentTime) ? Math.max(0, currentTime) : 0;
+  const target = safeCurrent + deltaSeconds;
+  if (Number.isFinite(duration) && duration > 0) {
+    return Math.max(0, Math.min(duration, target));
+  }
+  return Math.max(0, target);
+}
+
 export function formatCountdownSeconds(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return 'Airing now';
   const days = Math.floor(seconds / 86400);
