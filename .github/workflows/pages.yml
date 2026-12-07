@@ -35,9 +35,10 @@ jobs:
           cp dist/index.html dist/404.html
         env:
           GITHUB_PAGES: "true"
-          VITE_ADSENSE_CLIENT: ${{ vars.VITE_ADSENSE_CLIENT }}
-          VITE_ADSENSE_CATALOG_SLOT: ${{ vars.VITE_ADSENSE_CATALOG_SLOT }}
-          VITE_ADSENSE_PLAYER_SLOT: ${{ vars.VITE_ADSENSE_PLAYER_SLOT }}
+          VITE_ADSTERRA_SMARTLINK: ${{ vars.VITE_ADSTERRA_SMARTLINK }}
+          VITE_ADSTERRA_CATALOG_KEY: ${{ vars.VITE_ADSTERRA_CATALOG_KEY }}
+          VITE_ADSTERRA_PLAYER_KEY: ${{ vars.VITE_ADSTERRA_PLAYER_KEY }}
+          VITE_ADSTERRA_SCRIPT_HOST: ${{ vars.VITE_ADSTERRA_SCRIPT_HOST }}
           VITE_API_BASE: ${{ vars.VITE_API_BASE }}
 
       - name: Setup Pages

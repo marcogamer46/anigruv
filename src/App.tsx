@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Play, Search, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Play, Search, X } from 'lucide-react';
 import type {
   AnimeItem,
   AppSettings,
   CatalogTab,
   HistoryEntry,
   NavView,
+  PageInfo,
   ThemeMode,
 } from './types/anime';
 import {
@@ -15,7 +16,7 @@ import {
   saveHistoryEntry,
   searchAnime,
 } from './services/api';
-import { parseSmartSearchQuery } from './utils/aniCore';
+import { buildPaginationItems, parseSmartSearchQuery } from './utils/aniCore';
 import { TopBar } from './components/TopBar';
 import { AnimeCard } from './components/AnimeCard';
 import { AnimeCover } from './components/AnimeCover';
@@ -69,6 +70,8 @@ export default function App() {
   const [activeView, setActiveView] = useState<NavView>('discover');
   const [catalogTab, setCatalogTab] = useState<CatalogTab>('trending');
   const [activeFilterId, setActiveFilterId] = useState<string>('all');
+  const [page, setPage] = useState<number>(1);
+  const [pageInfo, setPageInfo] = useState<PageInfo>({ currentPage: 1, hasNextPage: false, lastPage: 1 });
   const [items, setItems] = useState<AnimeItem[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -151,9 +154,9 @@ export default function App() {
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      searchAnime(q, { genre: selectedFilter.genre, format: selectedFilter.format })
+      searchAnime(q, { genre: selectedFilter.genre, format: selectedFilter.format, page: 1 })
         .then((res) => {
-          if (!cancelled) setSuggestions(res.slice(0, 5));
+          if (!cancelled) setSuggestions(res.items.slice(0, 5));
         })
         .catch(() => {
           if (!cancelled) setSuggestions([]);
@@ -173,12 +176,19 @@ export default function App() {
 
     const hasFilters = Boolean(selectedFilter.genre || selectedFilter.format);
     const request = activeQuery
-      ? searchAnime(activeQuery, { genre: selectedFilter.genre, format: selectedFilter.format })
-      : fetchCatalog(catalogTab, 1, hasFilters ? { genre: selectedFilter.genre, format: selectedFilter.format } : undefined);
+      ? searchAnime(activeQuery, { genre: selectedFilter.genre, format: selectedFilter.format, page })
+      : fetchCatalog(
+          catalogTab,
+          page,
+          hasFilters ? { genre: selectedFilter.genre, format: selectedFilter.format } : undefined
+        );
 
     request
-      .then((list) => {
-        if (!cancelled) setItems(list);
+      .then((res) => {
+        if (!cancelled) {
+          setItems(res.items);
+          setPageInfo(res.pageInfo);
+        }
       })
       .catch((err) => {
         if (!cancelled) setCatalogError((err as Error).message || 'Could not load catalog.');
@@ -190,18 +200,27 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeQuery, catalogTab, catalogRetryNonce, selectedFilter.format, selectedFilter.genre]);
+  }, [activeQuery, catalogTab, catalogRetryNonce, page, selectedFilter.format, selectedFilter.genre]);
+
+  const handlePageChange = useCallback((nextPage: number) => {
+    setPage(Math.max(1, nextPage));
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setShowSuggestions(false);
     setActiveView('discover');
+    setPage(1);
     setActiveQuery(searchInput.trim());
   };
 
   const handleClearSearch = () => {
     setSearchInput('');
     setActiveQuery('');
+    setPage(1);
     setSuggestions([]);
     setShowSuggestions(false);
   };
@@ -332,7 +351,10 @@ export default function App() {
                         <button
                           key={tab.id}
                           type="button"
-                          onClick={() => setCatalogTab(tab.id)}
+                          onClick={() => {
+                            setPage(1);
+                            setCatalogTab(tab.id);
+                          }}
                           className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                             catalogTab === tab.id
                               ? 'bg-[var(--gb-bg0)] text-[var(--gb-orange)]'
@@ -482,7 +504,10 @@ export default function App() {
                     <button
                       key={f.id}
                       type="button"
-                      onClick={() => setActiveFilterId(f.id)}
+                      onClick={() => {
+                        setPage(1);
+                        setActiveFilterId(f.id);
+                      }}
                       className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
                         active
                           ? 'border-[var(--gb-orange)] bg-[var(--gb-bg1)] text-[var(--gb-orange)]'
@@ -545,7 +570,64 @@ export default function App() {
                   ))}
                 </div>
 
-                {/* Unobtrusive bottom-of-grid AdSense slot */}
+                {/* Numbered Pagination & Previous / Next Arrows */}
+                {(page > 1 || pageInfo.hasNextPage || pageInfo.lastPage > 1) && (
+                  <nav
+                    aria-label="Catalog pages"
+                    className="flex flex-wrap items-center justify-center gap-1.5 pt-2"
+                  >
+                    <button
+                      type="button"
+                      disabled={page <= 1}
+                      onClick={() => handlePageChange(page - 1)}
+                      aria-label="Previous page"
+                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg0)] hover:bg-[var(--gb-bg2)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">Prev</span>
+                    </button>
+
+                    {buildPaginationItems(page, pageInfo.lastPage).map((token, idx) =>
+                      token === 'ellipsis' ? (
+                        <span
+                          key={`ellipsis-${idx}`}
+                          aria-hidden="true"
+                          className="px-2 py-2 text-xs font-mono text-[var(--gb-fg4)] select-none"
+                        >
+                          …
+                        </span>
+                      ) : (
+                        <button
+                          key={token}
+                          type="button"
+                          onClick={() => handlePageChange(token)}
+                          aria-current={token === page ? 'page' : undefined}
+                          aria-label={`Page ${token}`}
+                          className={`min-w-9 px-2.5 py-2 text-xs font-semibold tabular-nums rounded-lg border transition-colors cursor-pointer ${
+                            token === page
+                              ? 'border-[var(--gb-orange-bright)] bg-[var(--gb-orange-bright)] text-[#fbf1c7]'
+                              : 'border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg2)] hover:text-[var(--gb-fg0)] hover:bg-[var(--gb-bg2)]'
+                          }`}
+                        >
+                          {token}
+                        </button>
+                      )
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={!pageInfo.hasNextPage}
+                      onClick={() => handlePageChange(page + 1)}
+                      aria-label="Next page"
+                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg0)] hover:bg-[var(--gb-bg2)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    >
+                      <span className="hidden sm:inline">Next</span>
+                      <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </nav>
+                )}
+
+                {/* Unobtrusive bottom-of-grid Adsterra placement */}
                 <AdSlot placement="catalog-footer" />
               </div>
             )}

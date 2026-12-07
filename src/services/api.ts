@@ -1,8 +1,10 @@
 import type {
   AnimeItem,
   AudioMode,
+  CatalogPageResult,
   CatalogTab,
   HistoryEntry,
+  PageInfo,
   QualityPref,
   ScheduleItem,
   SkipInterval,
@@ -140,11 +142,23 @@ export function getHlsProxyBaseUrl(): string {
   return `${base}/api/hls-proxy`;
 }
 
+function normalizePageInfo(
+  raw: { currentPage?: number; hasNextPage?: boolean; lastPage?: number; total?: number } | undefined,
+  requestedPage: number
+): PageInfo {
+  return {
+    currentPage: raw?.currentPage ?? requestedPage,
+    hasNextPage: Boolean(raw?.hasNextPage),
+    lastPage: Math.max(requestedPage, raw?.lastPage ?? requestedPage),
+    total: raw?.total,
+  };
+}
+
 export async function fetchCatalog(
   tab: CatalogTab,
   page = 1,
   filters?: { genre?: string; format?: string }
-): Promise<AnimeItem[]> {
+): Promise<CatalogPageResult> {
   if (!isStaticHosting()) {
     try {
       const qs = new URLSearchParams({ tab, page: String(page) });
@@ -152,8 +166,11 @@ export async function fetchCatalog(
       if (filters?.format) qs.set('format', filters.format);
       const res = await fetch(`${getApiBase()}/api/catalog?${qs.toString()}`);
       if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
-        const data = (await res.json()) as { items: AnimeItem[] };
-        return data.items || [];
+        const data = (await res.json()) as { items?: AnimeItem[]; pageInfo?: PageInfo };
+        return {
+          items: data.items || [],
+          pageInfo: normalizePageInfo(data.pageInfo, page),
+        };
       }
     } catch {
       // fall through to direct AniList CORS request
@@ -173,6 +190,7 @@ export async function fetchCatalog(
   const query = `
     query ($page: Int, $sort: [MediaSort]${genre ? ', $genreIn: [String]' : ''}${format ? ', $format: MediaFormat' : ''}) {
       Page(page: $page, perPage: 24) {
+        pageInfo { currentPage hasNextPage lastPage total }
         media(type: ANIME, sort: $sort, isAdult: false${statusFilter}${genre ? ', genre_in: $genreIn' : ''}${format ? ', format: $format' : ''}) {
           ${ANILIST_MEDIA_FIELDS}
         }
@@ -183,29 +201,40 @@ export async function fetchCatalog(
   if (genre) vars.genreIn = [genre];
   if (format) vars.format = format;
 
-  const data = (await queryAniListDirect(query, vars)) as { Page: { media: RawAniListMedia[] } };
-  return data.Page.media.map(mapAniListMedia);
+  const data = (await queryAniListDirect(query, vars)) as {
+    Page: { pageInfo?: PageInfo; media: RawAniListMedia[] };
+  };
+  return {
+    items: data.Page.media.map(mapAniListMedia),
+    pageInfo: normalizePageInfo(data.Page.pageInfo, page),
+  };
 }
 
 export async function searchAnime(
   query: string,
-  filters?: { genre?: string; format?: string }
-): Promise<AnimeItem[]> {
+  filters?: { genre?: string; format?: string; page?: number }
+): Promise<CatalogPageResult> {
   const trimmed = query.trim();
   const genreFilter = filters?.genre?.trim() || '';
   const formatFilter = filters?.format?.trim() || '';
-  if (!trimmed && !genreFilter && !formatFilter) return [];
+  const page = Math.max(1, filters?.page ?? 1);
+  if (!trimmed && !genreFilter && !formatFilter) {
+    return { items: [], pageInfo: { currentPage: 1, hasNextPage: false, lastPage: 1 } };
+  }
 
   if (!isStaticHosting()) {
     try {
-      const qs = new URLSearchParams();
+      const qs = new URLSearchParams({ page: String(page) });
       if (trimmed) qs.set('q', trimmed);
       if (genreFilter) qs.set('genre', genreFilter);
       if (formatFilter) qs.set('format', formatFilter);
       const res = await fetch(`${getApiBase()}/api/search?${qs.toString()}`);
       if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
-        const data = (await res.json()) as { items: AnimeItem[] };
-        return data.items || [];
+        const data = (await res.json()) as { items?: AnimeItem[]; pageInfo?: PageInfo };
+        return {
+          items: data.items || [],
+          pageInfo: normalizePageInfo(data.pageInfo, page),
+        };
       }
     } catch {
       // fall through to direct AniList CORS smart search
@@ -218,8 +247,9 @@ export async function searchAnime(
   const format = formatFilter || parsed.format || '';
   const year = parsed.year;
 
-  const runDirect = async (term: string) => {
+  const runDirect = async (term: string): Promise<CatalogPageResult> => {
     const varDefs = [
+      '$page: Int',
       term ? '$search: String' : null,
       genre ? '$genreIn: [String]' : null,
       format ? '$format: MediaFormat' : null,
@@ -234,28 +264,37 @@ export async function searchAnime(
 
     const gql = `
       query (${varDefs.join(', ')}) {
-        Page(page: 1, perPage: 24) {
+        Page(page: $page, perPage: 24) {
+          pageInfo { currentPage hasNextPage lastPage total }
           media(${args.join(', ')}, type: ANIME, isAdult: false, sort: ${term ? '[SEARCH_MATCH, POPULARITY_DESC]' : '[POPULARITY_DESC]'}) {
             ${ANILIST_MEDIA_FIELDS}
           }
         }
       }
     `;
-    const vars: Record<string, unknown> = {};
+    const vars: Record<string, unknown> = { page };
     if (term) vars.search = term;
     if (genre) vars.genreIn = [genre];
     if (format) vars.format = format;
     if (year) vars.seasonYear = year;
 
-    const data = (await queryAniListDirect(gql, vars)) as { Page: { media: RawAniListMedia[] } };
-    return data.Page.media.map(mapAniListMedia);
+    const data = (await queryAniListDirect(gql, vars)) as {
+      Page: { pageInfo?: PageInfo; media: RawAniListMedia[] };
+    };
+    return {
+      items: data.Page.media.map(mapAniListMedia),
+      pageInfo: normalizePageInfo(data.Page.pageInfo, page),
+    };
   };
 
-  let items = await runDirect(searchTerm);
-  if (items.length === 0 && searchTerm.length >= 4) {
-    items = await runDirect(searchTerm.slice(0, Math.max(3, Math.floor(searchTerm.length * 0.6))));
+  let result = await runDirect(searchTerm);
+  if (result.items.length === 0 && page === 1 && searchTerm.length >= 4) {
+    result = await runDirect(searchTerm.slice(0, Math.max(3, Math.floor(searchTerm.length * 0.6))));
   }
-  return trimmed ? rankAnimeSearchResults(items, trimmed) : items;
+  return {
+    items: trimmed ? rankAnimeSearchResults(result.items, trimmed) : result.items,
+    pageInfo: result.pageInfo,
+  };
 }
 
 export async function fetchAnimeDetail(id: number): Promise<{ anime: AnimeItem; episodeNumbers: number[] }> {

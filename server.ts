@@ -463,6 +463,7 @@ async function startServer() {
       const query = `
         query ($page: Int, $sort: [MediaSort]${genre ? ', $genreIn: [String]' : ''}${format ? ', $format: MediaFormat' : ''}) {
           Page(page: $page, perPage: 24) {
+            pageInfo { currentPage hasNextPage lastPage total }
             media(type: ANIME, sort: $sort, isAdult: false${statusFilter}${genreClause}${formatClause}) {
               ${MEDIA_FIELDS}
             }
@@ -473,10 +474,28 @@ async function startServer() {
       if (genre) variables.genreIn = [genre];
       if (format) variables.format = format;
 
-      const data = (await queryAniList(query, variables)) as { Page: { media: AniListMedia[] } };
-      res.json({ items: data.Page.media.map(mapAniListMedia) });
+      const data = (await queryAniList(query, variables)) as {
+        Page: {
+          pageInfo?: { currentPage?: number; hasNextPage?: boolean; lastPage?: number; total?: number };
+          media: AniListMedia[];
+        };
+      };
+      const pi = data.Page.pageInfo;
+      res.json({
+        items: data.Page.media.map(mapAniListMedia),
+        pageInfo: {
+          currentPage: pi?.currentPage ?? page,
+          hasNextPage: Boolean(pi?.hasNextPage),
+          lastPage: Math.max(page, pi?.lastPage ?? page),
+          total: pi?.total,
+        },
+      });
     } catch (err) {
-      res.status(502).json({ error: (err as Error).message, items: [] });
+      res.status(502).json({
+        error: (err as Error).message,
+        items: [],
+        pageInfo: { currentPage: 1, hasNextPage: false, lastPage: 1 },
+      });
     }
   });
 
@@ -485,7 +504,10 @@ async function startServer() {
       const rawQ = String(req.query.q || '').trim();
       const extraGenre = String(req.query.genre || '').trim();
       const extraFormat = String(req.query.format || '').trim();
-      if (!rawQ && !extraGenre && !extraFormat) return res.json({ items: [] });
+      const page = Math.max(1, Number(req.query.page || 1));
+      if (!rawQ && !extraGenre && !extraFormat) {
+        return res.json({ items: [], pageInfo: { currentPage: 1, hasNextPage: false, lastPage: 1 } });
+      }
 
       const parsed = parseSmartSearchQuery(rawQ);
       const searchText = parsed.expandedQuery || parsed.textQuery;
@@ -495,6 +517,7 @@ async function startServer() {
 
       const runSearch = async (term: string) => {
         const varDefs = [
+          '$page: Int',
           term ? '$search: String' : null,
           genre ? '$genreIn: [String]' : null,
           format ? '$format: MediaFormat' : null,
@@ -510,34 +533,52 @@ async function startServer() {
 
         const query = `
           query (${varDefs.join(', ')}) {
-            Page(page: 1, perPage: 24) {
+            Page(page: $page, perPage: 24) {
+              pageInfo { currentPage hasNextPage lastPage total }
               media(${args.join(', ')}, type: ANIME, isAdult: false, sort: ${sortOrder}) {
                 ${MEDIA_FIELDS}
               }
             }
           }
         `;
-        const vars: Record<string, unknown> = {};
+        const vars: Record<string, unknown> = { page };
         if (term) vars.search = term;
         if (genre) vars.genreIn = [genre];
         if (format) vars.format = format;
         if (year) vars.seasonYear = year;
 
-        const data = (await queryAniList(query, vars)) as { Page: { media: AniListMedia[] } };
-        return data.Page.media.map(mapAniListMedia);
+        const data = (await queryAniList(query, vars)) as {
+          Page: {
+            pageInfo?: { currentPage?: number; hasNextPage?: boolean; lastPage?: number; total?: number };
+            media: AniListMedia[];
+          };
+        };
+        return {
+          items: data.Page.media.map(mapAniListMedia),
+          pageInfo: {
+            currentPage: data.Page.pageInfo?.currentPage ?? page,
+            hasNextPage: Boolean(data.Page.pageInfo?.hasNextPage),
+            lastPage: Math.max(page, data.Page.pageInfo?.lastPage ?? page),
+            total: data.Page.pageInfo?.total,
+          },
+        };
       };
 
-      let items = await runSearch(searchText);
+      let result = await runSearch(searchText);
       // Fallback for minor typos by probing prefix if full search returned nothing
-      if (items.length === 0 && searchText.length >= 4) {
+      if (result.items.length === 0 && page === 1 && searchText.length >= 4) {
         const prefix = searchText.slice(0, Math.max(3, Math.floor(searchText.length * 0.6)));
-        items = await runSearch(prefix);
+        result = await runSearch(prefix);
       }
 
-      const ranked = rawQ ? rankAnimeSearchResults(items, rawQ) : items;
-      res.json({ items: ranked, parsed });
+      const ranked = rawQ ? rankAnimeSearchResults(result.items, rawQ) : result.items;
+      res.json({ items: ranked, pageInfo: result.pageInfo, parsed });
     } catch (err) {
-      res.status(502).json({ error: (err as Error).message, items: [] });
+      res.status(502).json({
+        error: (err as Error).message,
+        items: [],
+        pageInfo: { currentPage: 1, hasNextPage: false, lastPage: 1 },
+      });
     }
   });
 

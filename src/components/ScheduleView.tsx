@@ -22,7 +22,7 @@ export function ScheduleView({ onOpenAnime }: ScheduleViewProps) {
     Promise.all([fetchCatalog('airing', 1), fetchSchedule('')])
       .then(([airing, rows]) => {
         if (!cancelled) {
-          setAiringAnime(airing.filter((a) => a.nextAiringEpisode));
+          setAiringAnime(airing.items.filter((a) => a.nextAiringEpisode));
           setScheduleRows(rows);
         }
       })

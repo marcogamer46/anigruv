@@ -97,6 +97,18 @@ export interface ScheduleItem {
   nextDubTime?: string;
 }
 
+export interface PageInfo {
+  currentPage: number;
+  hasNextPage: boolean;
+  lastPage: number;
+  total?: number;
+}
+
+export interface CatalogPageResult {
+  items: AnimeItem[];
+  pageInfo: PageInfo;
+}
+
 export interface AppSettings {
   mode: AudioMode;
   quality: QualityPref;
@@ -104,3 +116,4 @@ export interface AppSettings {
   autoNextEpisode: boolean;
   streamServerUrl: string;
 }
+

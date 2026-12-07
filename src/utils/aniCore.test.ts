@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildPaginationItems,
   buildSearchCandidates,
   clampSeekTime,
   cleanCueText,
@@ -142,3 +143,12 @@ test('rankAnimeSearchResults ranks exact, typo, and TV results ahead of spin-off
   const ranked = rankAnimeSearchResults(sample, 'friren');
   assert.equal(ranked[0].displayTitle, 'Frieren: Beyond Journey’s End');
 });
+
+test('buildPaginationItems formats numbered page windows and ellipses cleanly', () => {
+  assert.deepEqual(buildPaginationItems(1, 1), [1]);
+  assert.deepEqual(buildPaginationItems(2, 5), [1, 2, 3, 4, 5]);
+  assert.deepEqual(buildPaginationItems(1, 20), [1, 2, 3, 4, 'ellipsis', 20]);
+  assert.deepEqual(buildPaginationItems(10, 20), [1, 'ellipsis', 9, 10, 11, 'ellipsis', 20]);
+  assert.deepEqual(buildPaginationItems(20, 20), [1, 'ellipsis', 17, 18, 19, 20]);
+});
+

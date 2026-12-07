@@ -13,20 +13,19 @@ Live site (GitHub Pages): **https://marcogamer46.github.io/anigruv/**
   - Typo-tolerant fuzzy re-ranking (`friren` finds *Frieren: Beyond Journey's End*) plus live debounced suggestions and quick genre/format filter chips.
 - **Smooth Gruvbox Web Player**:
   - Custom HTML5 + `hls.js` player with quality selector, Sub/Dub toggle, WebVTT shadow-only subtitles that shift smoothly with the control bar, `-10s` / `+10s` seek buttons and double-click skip zones, AniSkip intro/outro markers, playback speed, Picture-in-Picture, and keyboard shortcuts (`Space`, `J`/`L`, `ArrowLeft`/`ArrowRight`, `M`, `F`, `S`).
-- **Airing Schedule & Watch History**: Live AniList release countdowns and persistent continue-watching state.
-- **Unobtrusive Google AdSense Placements**: Quiet responsive placements strictly below the Discover catalog grid and below the player card—never overlaid on video, modals, or search.
+- **Discover Pagination & Countdowns**: Browse full AniList catalogs across numbered pages (`1 2 3 ...`) with Previous/Next controls, plus live airing countdowns and persistent watch history.
+- **Unobtrusive Adsterra Placements**: Clean Gruvbox partner links powered by Adsterra Smartlink (plus optional Adsterra banner keys) positioned strictly below the Discover pagination bar and below the player—never overlaid on video, modals, or search.
 
-## GitHub Pages (`github.io`) & Google AdSense Setup
+## GitHub Pages (`github.io`) & Adsterra Setup
 
 Automated deployment to `https://marcogamer46.github.io/anigruv/` is configured in `.github/workflows/pages.yml`.
 
-### 1. Activate Google AdSense on GitHub Pages
-In your GitHub repository (**Settings -> Secrets and variables -> Actions -> Variables**), add:
-- `VITE_ADSENSE_CLIENT`: Your AdSense publisher ID (e.g. `ca-pub-1234567890123456`)
-- `VITE_ADSENSE_CATALOG_SLOT`: Ad unit slot ID for the Discover catalog footer
-- `VITE_ADSENSE_PLAYER_SLOT`: Ad unit slot ID for the below-player slot
-
-Also update `public/ads.txt` with your publisher ID so AdSense can verify ownership at `https://marcogamer46.github.io/anigruv/ads.txt` (or root domain `ads.txt` if mapped to a custom domain). When these variables are unset, no empty ad boxes or fake placeholders are rendered.
+### 1. Adsterra Configuration on GitHub Pages
+AniGruv uses the configured Adsterra Smartlink out of the box. In your GitHub repository (**Settings -> Secrets and variables -> Actions -> Variables**), you can optionally customize or add banner keys:
+- `VITE_ADSTERRA_SMARTLINK`: Override the default Adsterra Smartlink URL
+- `VITE_ADSTERRA_CATALOG_KEY`: Optional 728x90 Adsterra banner key for the Discover footer
+- `VITE_ADSTERRA_PLAYER_KEY`: Optional 728x90 Adsterra banner key below the player
+- `VITE_ADSTERRA_SCRIPT_HOST`: Optional custom Adsterra script host (defaults to `https://www.highperformanceformat.com`)
 
 ### 2. Optional Stream Proxy for Static `github.io`
 Static GitHub Pages directly fetches AniList (catalog, Smart Search, trailers, airing schedule) and AniSkip over CORS and persists watch history in `localStorage`. For full HLS episode streaming on `github.io`, run the AniGruv Express server (`npm start`) anywhere and set either:

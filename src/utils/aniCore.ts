@@ -437,3 +437,43 @@ export function rankAnimeSearchResults<
   return scored.map((s) => s.item);
 }
 
+export type PaginationToken = number | 'ellipsis';
+
+/**
+ * Generates compact pagination items (1 ... 4 5 6 ... 20) for numbered page controls.
+ */
+export function buildPaginationItems(currentPage: number, lastPage: number): PaginationToken[] {
+  const safeLast = Math.max(1, Math.floor(lastPage || 1));
+  const safeCurrent = Math.min(safeLast, Math.max(1, Math.floor(currentPage || 1)));
+
+  if (safeLast <= 7) {
+    return Array.from({ length: safeLast }, (_, i) => i + 1);
+  }
+
+  const items: PaginationToken[] = [1];
+  const windowStart = Math.max(2, safeCurrent - 1);
+  const windowEnd = Math.min(safeLast - 1, safeCurrent + 1);
+
+  if (windowStart > 2) {
+    items.push('ellipsis');
+  } else if (safeCurrent <= 3) {
+    // Expand early window slightly so 1 2 3 4 ... N looks balanced
+    for (let p = 2; p < windowStart; p++) items.push(p);
+  }
+
+  const adjustedEnd = safeCurrent <= 2 ? Math.min(safeLast - 1, 4) : windowEnd;
+  const adjustedStart = safeCurrent >= safeLast - 1 ? Math.max(2, safeLast - 3) : windowStart;
+
+  for (let p = adjustedStart; p <= adjustedEnd; p++) {
+    items.push(p);
+  }
+
+  if (adjustedEnd < safeLast - 1) {
+    items.push('ellipsis');
+  }
+
+  items.push(safeLast);
+  return items;
+}
+
+
