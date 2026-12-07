@@ -1,48 +1,43 @@
 # AniGruv
 
-A Gruvbox-themed GUI for [`ani-cli`](https://github.com/pystardust/ani-cli) powered by a **Rust + Tauri v2** desktop core and a **React + TypeScript + Tailwind CSS** interface, targeting **Windows (`.exe` / `.msi`)**, **Linux (`.AppImage` / `.deb`)**, and browser preview.
+A Gruvbox-themed anime web player featuring Light and Dark Gruvbox palettes, Smart Search, a custom HLS player with YouTube-style `-10s`/`+10s` seek controls, AniSkip intro/outro skipping, shadow-only subtitles, watch history, and airing schedules.
+
+Live site (GitHub Pages): **https://marcogamer46.github.io/anigruv/**
 
 ## Features
 
-- **Authentic Gruvbox Light & Dark Themes**: Official Gruvbox color tokens (`#282828` espresso dark and `#fbf1c7` warm parchment light) with instant switching and persistent preference.
-- **Rust Core Backend (`src-tauri/`)**:
-  - Implements `ani-cli` episode & stream resolution (`miruro.cx` + `.m3u8` HLS variant parsing), AniList GraphQL catalog & search, and AniSkip v2 intro/outro intervals.
-  - Native Windows (`mpv.exe`, `vlc.exe`) and Linux (`mpv`, `vlc`) external player launching plus `yt-dlp` / `ffmpeg` episode downloads.
-  - Persistent cross-platform watch history (`ani-cli -c` / `-D` parity).
-- **Built-in Smooth Gruvbox Player**:
-  - Custom HTML5 + `hls.js` player with quality switcher, Sub/Dub toggle, WebVTT subtitles, YouTube-style `-10s` / `+10s` seek buttons and double-click left/right video zones, AniSkip intro/outro timeline markers and one-click skip button, playback speed, Picture-in-Picture, and full keyboard shortcuts (`Space`, `J`/`L`, `ArrowLeft`/`ArrowRight`, `M`, `F`, `S`).
-- **Airing Schedule & Countdowns**: Live episode release countdowns via AniList & AnimeSchedule.net.
+- **Authentic Gruvbox Light & Dark Themes**: Official Gruvbox color tokens (`#282828` dark and `#fbf1c7` light) with instant toggle and persistent preference.
+- **Smart Search**:
+  - Understands common anime abbreviations & aliases (`jjk`, `aot`, `csm`, `opm`, `fmab`, `konosuba`, `rezero`, `hxh`, etc.).
+  - Supports inline filters such as release year (`2023`), format (`movie`, `ova`, `ona`, `special`), and `genre:action`.
+  - Typo-tolerant fuzzy re-ranking (`friren` finds *Frieren: Beyond Journey's End*) plus live debounced suggestions and quick genre/format filter chips.
+- **Smooth Gruvbox Web Player**:
+  - Custom HTML5 + `hls.js` player with quality selector, Sub/Dub toggle, WebVTT shadow-only subtitles that shift smoothly with the control bar, `-10s` / `+10s` seek buttons and double-click skip zones, AniSkip intro/outro markers, playback speed, Picture-in-Picture, and keyboard shortcuts (`Space`, `J`/`L`, `ArrowLeft`/`ArrowRight`, `M`, `F`, `S`).
+- **Airing Schedule & Watch History**: Live AniList release countdowns and persistent continue-watching state.
+- **Unobtrusive Google AdSense Placements**: Quiet responsive placements strictly below the Discover catalog grid and below the player card—never overlaid on video, modals, or search.
 
-## Quick Install
+## GitHub Pages (`github.io`) & Google AdSense Setup
 
-### Linux (Bash)
-```bash
-curl -fsSL https://raw.githubusercontent.com/marcogamer46/anigruv/main/install.sh | bash
-```
-Pass `--web` for web/local launcher mode or `--source` to build directly from source.
+Automated deployment to `https://marcogamer46.github.io/anigruv/` is configured in `.github/workflows/pages.yml`.
 
-### Windows (PowerShell)
-```powershell
-irm https://raw.githubusercontent.com/marcogamer46/anigruv/main/install.ps1 | iex
-```
-Both scripts download the latest GitHub Release binary if published, or clone and build AniGruv locally with a Desktop / application launcher.
+### 1. Activate Google AdSense on GitHub Pages
+In your GitHub repository (**Settings -> Secrets and variables -> Actions -> Variables**), add:
+- `VITE_ADSENSE_CLIENT`: Your AdSense publisher ID (e.g. `ca-pub-1234567890123456`)
+- `VITE_ADSENSE_CATALOG_SLOT`: Ad unit slot ID for the Discover catalog footer
+- `VITE_ADSENSE_PLAYER_SLOT`: Ad unit slot ID for the below-player slot
 
-## Development
+Also update `public/ads.txt` with your publisher ID so AdSense can verify ownership at `https://marcogamer46.github.io/anigruv/ads.txt` (or root domain `ads.txt` if mapped to a custom domain). When these variables are unset, no empty ad boxes or fake placeholders are rendered.
 
-### Web / API Mode
+### 2. Optional Stream Proxy for Static `github.io`
+Static GitHub Pages directly fetches AniList (catalog, Smart Search, trailers, airing schedule) and AniSkip over CORS and persists watch history in `localStorage`. For full HLS episode streaming on `github.io`, run the AniGruv Express server (`npm start`) anywhere and set either:
+- Repository variable `VITE_API_BASE` to your server URL, **or**
+- **Settings -> Stream Proxy Server URL** inside the web app.
+
+## Local Development
+
 ```bash
 npm install
 npm run dev
 ```
 
-### Desktop App (Windows `.exe` & Linux)
-Prerequisites: [Rust](https://rustup.rs/), Node.js 22+, and on Linux: `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`.
-
-```bash
-npm install
-npx tauri dev
-# Build Windows (.exe/.msi) or Linux (.AppImage/.deb) installers:
-npx tauri build
-```
-
-Automated Windows and Linux builds are configured in `.github/workflows/build.yml`.
+Runs the full Express + Vite server on `http://localhost:3000`.

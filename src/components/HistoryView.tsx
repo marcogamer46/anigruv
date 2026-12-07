@@ -17,7 +17,7 @@ export function HistoryView({ entries, onResume, onDelete, onBrowseCatalog }: Hi
         <div>
           <h1 className="font-display text-2xl font-bold text-[var(--gb-fg0)]">Continue Watching</h1>
           <p className="text-sm text-[var(--gb-fg4)] mt-1">
-            Synced watch history matching ani-cli episode state
+            Resume episodes right where you left off
           </p>
         </div>
 

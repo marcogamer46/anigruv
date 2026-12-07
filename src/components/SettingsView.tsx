@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react';
-import { Monitor } from 'lucide-react';
-import type { AppSettings, AudioMode, PlayerBackend, QualityPref, ThemeMode } from '../types/anime';
-import { detectDesktopTools, isTauriDesktop, type DetectedTools } from '../services/api';
+import { useState } from 'react';
+import { Globe } from 'lucide-react';
+import type { AppSettings, AudioMode, QualityPref, ThemeMode } from '../types/anime';
 
 interface SettingsViewProps {
   theme: ThemeMode;
@@ -11,23 +10,22 @@ interface SettingsViewProps {
 }
 
 export function SettingsView({ theme, onToggleTheme, settings, onUpdateSettings }: SettingsViewProps) {
-  const [tools, setTools] = useState<DetectedTools | null>(null);
-  const desktop = isTauriDesktop();
+  const [serverDraft, setServerDraft] = useState(settings.streamServerUrl || '');
+  const [savedNotice, setSavedNotice] = useState(false);
 
-  useEffect(() => {
-    if (desktop) {
-      detectDesktopTools()
-        .then(setTools)
-        .catch(() => setTools(null));
-    }
-  }, [desktop]);
+  const handleSaveServer = (e: React.FormEvent) => {
+    e.preventDefault();
+    onUpdateSettings({ streamServerUrl: serverDraft.trim().replace(/\/+$/, '') });
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 2000);
+  };
 
   return (
     <section aria-label="Application settings" className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-8">
       <div className="border-b border-[var(--gb-border)] pb-4">
         <h1 className="font-display text-2xl font-bold text-[var(--gb-fg0)]">Settings</h1>
         <p className="text-sm text-[var(--gb-fg4)] mt-1">
-          Configure Gruvbox appearance and playback preferences
+          Configure Gruvbox appearance, playback preferences, and optional stream backend
         </p>
       </div>
 
@@ -95,7 +93,7 @@ export function SettingsView({ theme, onToggleTheme, settings, onUpdateSettings 
           <div>
             <h2 className="font-display text-sm font-semibold text-[var(--gb-fg0)]">Auto-Skip Intro & Outro</h2>
             <p className="text-xs text-[var(--gb-fg3)] mt-0.5">
-              Automatically jump past OP and ED segments when detected
+              Automatically jump past OP and ED segments once when detected
             </p>
           </div>
           <button
@@ -134,43 +132,42 @@ export function SettingsView({ theme, onToggleTheme, settings, onUpdateSettings 
             {settings.autoNextEpisode ? 'Enabled' : 'Disabled'}
           </button>
         </div>
-
-        {desktop && (
-          <div className="p-5 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h2 className="font-display text-sm font-semibold text-[var(--gb-fg0)]">Desktop Player Mode</h2>
-              <p className="text-xs text-[var(--gb-fg3)] mt-0.5">
-                Play inside AniGruv or hand off to an installed external player
-              </p>
-            </div>
-            <select
-              aria-label="Desktop player mode"
-              value={settings.playerBackend}
-              onChange={(e) => onUpdateSettings({ playerBackend: e.target.value as PlayerBackend })}
-              className="px-3 py-2 text-xs font-mono rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg0)] cursor-pointer"
-            >
-              <option value="builtin">Built-in Gruvbox Player</option>
-              <option value="mpv">mpv</option>
-              <option value="vlc">VLC</option>
-            </select>
-          </div>
-        )}
       </div>
 
-      {/* Rust Desktop Info (Windows .exe & Linux) */}
-      <div className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)] p-6 space-y-2">
+      {/* Optional Remote Stream Server (for static GitHub Pages deployments) */}
+      <form
+        onSubmit={handleSaveServer}
+        className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)] p-6 space-y-3"
+      >
         <div className="flex items-center gap-2.5">
-          <Monitor className="w-5 h-5 text-[var(--gb-orange)]" aria-hidden="true" />
+          <Globe className="w-5 h-5 text-[var(--gb-aqua)]" aria-hidden="true" />
           <h2 className="font-display text-base font-semibold text-[var(--gb-fg0)]">
-            Windows & Linux Desktop App
+            Stream Proxy Server URL (Optional)
           </h2>
         </div>
         <p className="text-sm text-[var(--gb-fg2)] leading-relaxed">
-          {desktop && tools
-            ? `Running natively on ${tools.platform}. Detected local players: mpv (${tools.hasMpv ? 'available' : 'not found'}), VLC (${tools.hasVlc ? 'available' : 'not found'}).`
-            : 'Prebuilt Windows (.exe / .msi) and Linux (.AppImage / .deb) desktop packages powered by the Rust core are built automatically via GitHub Actions Releases.'}
+          When browsing on static GitHub Pages, leave blank to use same-origin mode or enter your deployed AniGruv Express server URL for episode streaming.
         </p>
-      </div>
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <label htmlFor="stream-server-input" className="sr-only">
+            Stream Proxy Server URL
+          </label>
+          <input
+            id="stream-server-input"
+            type="url"
+            value={serverDraft}
+            onChange={(e) => setServerDraft(e.target.value)}
+            placeholder="https://your-anigruv-server.example.com"
+            className="flex-1 min-w-[240px] px-3 py-2 text-xs font-mono rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg0)] placeholder:text-[var(--gb-fg4)] focus-visible:outline-2 focus-visible:outline-[var(--gb-orange)]"
+          />
+          <button
+            type="submit"
+            className="px-4 py-2 text-xs font-semibold rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7] hover:bg-[var(--gb-orange)] transition-colors cursor-pointer"
+          >
+            {savedNotice ? 'Saved' : 'Save URL'}
+          </button>
+        </div>
+      </form>
     </section>
   );
 }

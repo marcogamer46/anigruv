@@ -3,66 +3,287 @@ import type {
   AudioMode,
   CatalogTab,
   HistoryEntry,
-  PlayerBackend,
   QualityPref,
   ScheduleItem,
   SkipInterval,
   StreamResolution,
 } from '../types/anime';
-import { parseAniSkipIntervals } from '../utils/aniCore';
-
-interface TauriInternals {
-  invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
-}
-
-export function isTauriDesktop(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-}
-
-let cachedTauriProxyBase: string | null = null;
-
-export async function getHlsProxyBaseUrl(): Promise<string> {
-  if (!isTauriDesktop()) return '/api/hls-proxy';
-  if (cachedTauriProxyBase) return cachedTauriProxyBase;
-  cachedTauriProxyBase = await tauriInvoke<string>('get_hls_proxy_url');
-  return cachedTauriProxyBase;
-}
-
-async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  const win = window as unknown as { __TAURI_INTERNALS__: TauriInternals };
-  return win.__TAURI_INTERNALS__.invoke<T>(cmd, args);
-}
+import {
+  parseAniSkipIntervals,
+  parseSmartSearchQuery,
+  rankAnimeSearchResults,
+} from '../utils/aniCore';
 
 const LOCAL_HISTORY_KEY = 'anigruv-history-v1';
+const SETTINGS_KEY = 'anigruv-settings-v1';
+const ANILIST_ENDPOINT = 'https://graphql.anilist.co';
+const ANISKIP_ENDPOINT = 'https://api.aniskip.com/v2/skip-times';
 
-export async function fetchCatalog(tab: CatalogTab, page = 1): Promise<AnimeItem[]> {
-  if (isTauriDesktop()) {
-    return tauriInvoke<AnimeItem[]>('fetch_catalog', { tab, page });
-  }
-  const res = await fetch(`/api/catalog?tab=${encodeURIComponent(tab)}&page=${page}`);
-  if (!res.ok) throw new Error('Failed to load anime catalog');
-  const data = (await res.json()) as { items: AnimeItem[] };
-  return data.items || [];
+const ANILIST_MEDIA_FIELDS = `
+  id
+  idMal
+  title { english romaji native }
+  coverImage { extraLarge large }
+  bannerImage
+  description(asHtml: false)
+  episodes
+  duration
+  status
+  seasonYear
+  season
+  format
+  averageScore
+  genres
+  nextAiringEpisode { episode timeUntilAiring airingAt }
+  trailer { id site thumbnail }
+`;
+
+interface RawAniListMedia {
+  id: number;
+  idMal: number | null;
+  title: { english: string | null; romaji: string; native?: string | null };
+  coverImage?: { extraLarge?: string; large?: string };
+  bannerImage: string | null;
+  description: string | null;
+  episodes: number | null;
+  duration: number | null;
+  status: string;
+  seasonYear: number | null;
+  season: string | null;
+  format: string | null;
+  averageScore: number | null;
+  genres?: string[];
+  nextAiringEpisode: { episode: number; timeUntilAiring: number; airingAt: number } | null;
+  trailer: { id: string; site: string; thumbnail: string } | null;
 }
 
-export async function searchAnime(query: string): Promise<AnimeItem[]> {
-  if (!query.trim()) return [];
-  if (isTauriDesktop()) {
-    return tauriInvoke<AnimeItem[]>('search_anime', { query });
+function stripHtmlTags(raw: string | null): string {
+  if (!raw) return 'No synopsis available.';
+  return raw
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&#039;/g, "'")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function mapAniListMedia(m: RawAniListMedia): AnimeItem {
+  const displayTitle = m.title.english || m.title.romaji;
+  const trailerUrl =
+    m.trailer && m.trailer.site === 'youtube'
+      ? `https://www.youtube-nocookie.com/embed/${m.trailer.id}?autoplay=1&rel=0`
+      : null;
+
+  return {
+    id: m.id,
+    malId: m.idMal,
+    title: m.title,
+    displayTitle,
+    coverImage: m.coverImage?.extraLarge || m.coverImage?.large || '',
+    bannerImage: m.bannerImage || null,
+    description: stripHtmlTags(m.description),
+    episodes: m.episodes,
+    duration: m.duration,
+    status: m.status,
+    seasonYear: m.seasonYear,
+    season: m.season,
+    format: m.format,
+    averageScore: m.averageScore,
+    genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+    nextAiringEpisode: m.nextAiringEpisode,
+    trailerUrl,
+    trailerThumbnail: m.trailer?.thumbnail || null,
+  };
+}
+
+async function queryAniListDirect(query: string, variables: Record<string, unknown>) {
+  const res = await fetch(ANILIST_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ query, variables }),
+  });
+  if (!res.ok) throw new Error(`AniList returned HTTP ${res.status}`);
+  const json = (await res.json()) as { data?: unknown; errors?: Array<{ message: string }> };
+  if (json.errors?.length) throw new Error(json.errors[0].message);
+  return json.data;
+}
+
+export function getConfiguredStreamServer(): string {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { streamServerUrl?: string };
+      if (parsed.streamServerUrl?.trim()) {
+        return parsed.streamServerUrl.trim().replace(/\/+$/, '');
+      }
+    }
+  } catch {
+    // ignore
   }
-  const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`);
-  if (!res.ok) throw new Error('Search request failed');
-  const data = (await res.json()) as { items: AnimeItem[] };
-  return data.items || [];
+  const envBase = (import.meta.env.VITE_API_BASE as string | undefined) || '';
+  return envBase.trim().replace(/\/+$/, '');
+}
+
+export function isStaticHosting(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.hostname.endsWith('.github.io') && !getConfiguredStreamServer();
+}
+
+function getApiBase(): string {
+  return getConfiguredStreamServer();
+}
+
+export function getHlsProxyBaseUrl(): string {
+  const base = getApiBase();
+  return `${base}/api/hls-proxy`;
+}
+
+export async function fetchCatalog(
+  tab: CatalogTab,
+  page = 1,
+  filters?: { genre?: string; format?: string }
+): Promise<AnimeItem[]> {
+  if (!isStaticHosting()) {
+    try {
+      const qs = new URLSearchParams({ tab, page: String(page) });
+      if (filters?.genre) qs.set('genre', filters.genre);
+      if (filters?.format) qs.set('format', filters.format);
+      const res = await fetch(`${getApiBase()}/api/catalog?${qs.toString()}`);
+      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        const data = (await res.json()) as { items: AnimeItem[] };
+        return data.items || [];
+      }
+    } catch {
+      // fall through to direct AniList CORS request
+    }
+  }
+
+  const sort =
+    tab === 'popular'
+      ? ['POPULARITY_DESC']
+      : tab === 'airing'
+        ? ['TRENDING_DESC', 'POPULARITY_DESC']
+        : ['TRENDING_DESC'];
+  const statusFilter = tab === 'airing' ? ', status: RELEASING' : '';
+  const genre = filters?.genre?.trim() || '';
+  const format = filters?.format?.trim() || '';
+
+  const query = `
+    query ($page: Int, $sort: [MediaSort]${genre ? ', $genreIn: [String]' : ''}${format ? ', $format: MediaFormat' : ''}) {
+      Page(page: $page, perPage: 24) {
+        media(type: ANIME, sort: $sort, isAdult: false${statusFilter}${genre ? ', genre_in: $genreIn' : ''}${format ? ', format: $format' : ''}) {
+          ${ANILIST_MEDIA_FIELDS}
+        }
+      }
+    }
+  `;
+  const vars: Record<string, unknown> = { page, sort };
+  if (genre) vars.genreIn = [genre];
+  if (format) vars.format = format;
+
+  const data = (await queryAniListDirect(query, vars)) as { Page: { media: RawAniListMedia[] } };
+  return data.Page.media.map(mapAniListMedia);
+}
+
+export async function searchAnime(
+  query: string,
+  filters?: { genre?: string; format?: string }
+): Promise<AnimeItem[]> {
+  const trimmed = query.trim();
+  const genreFilter = filters?.genre?.trim() || '';
+  const formatFilter = filters?.format?.trim() || '';
+  if (!trimmed && !genreFilter && !formatFilter) return [];
+
+  if (!isStaticHosting()) {
+    try {
+      const qs = new URLSearchParams();
+      if (trimmed) qs.set('q', trimmed);
+      if (genreFilter) qs.set('genre', genreFilter);
+      if (formatFilter) qs.set('format', formatFilter);
+      const res = await fetch(`${getApiBase()}/api/search?${qs.toString()}`);
+      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        const data = (await res.json()) as { items: AnimeItem[] };
+        return data.items || [];
+      }
+    } catch {
+      // fall through to direct AniList CORS smart search
+    }
+  }
+
+  const parsed = parseSmartSearchQuery(trimmed);
+  const searchTerm = parsed.expandedQuery || parsed.textQuery;
+  const genre = genreFilter || parsed.genre || '';
+  const format = formatFilter || parsed.format || '';
+  const year = parsed.year;
+
+  const runDirect = async (term: string) => {
+    const varDefs = [
+      term ? '$search: String' : null,
+      genre ? '$genreIn: [String]' : null,
+      format ? '$format: MediaFormat' : null,
+      year ? '$seasonYear: Int' : null,
+    ].filter(Boolean);
+    const args = [
+      term ? 'search: $search' : null,
+      genre ? 'genre_in: $genreIn' : null,
+      format ? 'format: $format' : null,
+      year ? 'seasonYear: $seasonYear' : null,
+    ].filter(Boolean);
+
+    const gql = `
+      query (${varDefs.join(', ')}) {
+        Page(page: 1, perPage: 24) {
+          media(${args.join(', ')}, type: ANIME, isAdult: false, sort: ${term ? '[SEARCH_MATCH, POPULARITY_DESC]' : '[POPULARITY_DESC]'}) {
+            ${ANILIST_MEDIA_FIELDS}
+          }
+        }
+      }
+    `;
+    const vars: Record<string, unknown> = {};
+    if (term) vars.search = term;
+    if (genre) vars.genreIn = [genre];
+    if (format) vars.format = format;
+    if (year) vars.seasonYear = year;
+
+    const data = (await queryAniListDirect(gql, vars)) as { Page: { media: RawAniListMedia[] } };
+    return data.Page.media.map(mapAniListMedia);
+  };
+
+  let items = await runDirect(searchTerm);
+  if (items.length === 0 && searchTerm.length >= 4) {
+    items = await runDirect(searchTerm.slice(0, Math.max(3, Math.floor(searchTerm.length * 0.6))));
+  }
+  return trimmed ? rankAnimeSearchResults(items, trimmed) : items;
 }
 
 export async function fetchAnimeDetail(id: number): Promise<{ anime: AnimeItem; episodeNumbers: number[] }> {
-  if (isTauriDesktop()) {
-    return tauriInvoke<{ anime: AnimeItem; episodeNumbers: number[] }>('fetch_anime_detail', { id });
+  if (!isStaticHosting()) {
+    try {
+      const res = await fetch(`${getApiBase()}/api/anime/${id}`);
+      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        return (await res.json()) as { anime: AnimeItem; episodeNumbers: number[] };
+      }
+    } catch {
+      // fall through to AniList CORS
+    }
   }
-  const res = await fetch(`/api/anime/${id}`);
-  if (!res.ok) throw new Error('Failed to fetch anime details');
-  return (await res.json()) as { anime: AnimeItem; episodeNumbers: number[] };
+
+  const gql = `
+    query ($id: Int) {
+      Media(id: $id, type: ANIME) {
+        ${ANILIST_MEDIA_FIELDS}
+      }
+    }
+  `;
+  const data = (await queryAniListDirect(gql, { id })) as { Media: RawAniListMedia };
+  const anime = mapAniListMedia(data.Media);
+  const airedCount = anime.nextAiringEpisode
+    ? Math.max(1, anime.nextAiringEpisode.episode - 1)
+    : anime.episodes || 12;
+  const episodeNumbers = Array.from({ length: Math.min(airedCount, 2000) }, (_, idx) => idx + 1);
+  return { anime, episodeNumbers };
 }
 
 export async function resolveStream(params: {
@@ -73,16 +294,16 @@ export async function resolveStream(params: {
   quality: QualityPref;
   miruroId?: string | null;
 }): Promise<StreamResolution> {
-  if (isTauriDesktop()) {
-    return tauriInvoke<StreamResolution>('resolve_stream', {
-      title: params.title,
-      romaji: params.romaji ?? null,
-      episode: String(params.episode),
-      mode: params.mode,
-      quality: params.quality,
-      miruroId: params.miruroId ?? null,
-    });
+  if (isStaticHosting()) {
+    return {
+      ok: false,
+      message:
+        'Static GitHub Pages hosting cannot run the stream proxy directly. Watch the official trailer below, or set an AniGruv Stream Server URL in Settings.',
+      sources: [],
+      selected: null,
+    };
   }
+
   const qs = new URLSearchParams({
     title: params.title,
     ep: String(params.episode),
@@ -91,7 +312,7 @@ export async function resolveStream(params: {
   });
   if (params.romaji) qs.set('romaji', params.romaji);
   if (params.miruroId) qs.set('miruroId', params.miruroId);
-  const res = await fetch(`/api/stream?${qs.toString()}`);
+  const res = await fetch(`${getApiBase()}/api/stream?${qs.toString()}`);
   if (!res.ok) throw new Error('Stream resolution failed');
   return (await res.json()) as StreamResolution;
 }
@@ -99,11 +320,10 @@ export async function resolveStream(params: {
 export async function fetchAniSkip(malId: number | null, episode: number): Promise<SkipInterval[]> {
   if (!malId) return [];
   try {
-    if (isTauriDesktop()) {
-      const payload = await tauriInvoke<unknown>('fetch_aniskip', { malId, episode });
-      return parseAniSkipIntervals(payload);
-    }
-    const res = await fetch(`/api/aniskip/${malId}/${episode}`);
+    const url = isStaticHosting()
+      ? `${ANISKIP_ENDPOINT}/${malId}/${episode}?types=op&types=ed&types=recap&episodeLength=1440`
+      : `${getApiBase()}/api/aniskip/${malId}/${episode}`;
+    const res = await fetch(url);
     if (!res.ok) return [];
     const payload = await res.json();
     return parseAniSkipIntervals(payload);
@@ -113,31 +333,32 @@ export async function fetchAniSkip(malId: number | null, episode: number): Promi
 }
 
 export async function fetchSchedule(query = ''): Promise<ScheduleItem[]> {
-  if (isTauriDesktop()) {
-    return tauriInvoke<ScheduleItem[]>('fetch_schedule', { query });
+  if (isStaticHosting()) return [];
+  try {
+    const qs = query ? `?q=${encodeURIComponent(query)}` : '';
+    const res = await fetch(`${getApiBase()}/api/schedule${qs}`);
+    if (!res.ok || !res.headers.get('content-type')?.includes('application/json')) return [];
+    const data = (await res.json()) as { items: ScheduleItem[] };
+    return data.items || [];
+  } catch {
+    return [];
   }
-  const qs = query ? `?q=${encodeURIComponent(query)}` : '';
-  const res = await fetch(`/api/schedule${qs}`);
-  if (!res.ok) return [];
-  const data = (await res.json()) as { items: ScheduleItem[] };
-  return data.items || [];
 }
 
 export async function loadHistory(): Promise<HistoryEntry[]> {
-  if (isTauriDesktop()) {
-    return tauriInvoke<HistoryEntry[]>('get_watch_history');
-  }
-  try {
-    const res = await fetch('/api/history');
-    if (res.ok) {
-      const data = (await res.json()) as { items: HistoryEntry[] };
-      if (Array.isArray(data.items) && data.items.length > 0) {
-        localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(data.items));
-        return data.items;
+  if (!isStaticHosting()) {
+    try {
+      const res = await fetch(`${getApiBase()}/api/history`);
+      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        const data = (await res.json()) as { items: HistoryEntry[] };
+        if (Array.isArray(data.items) && data.items.length > 0) {
+          localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(data.items));
+          return data.items;
+        }
       }
+    } catch {
+      // fallback to localStorage
     }
-  } catch {
-    // fallback to localStorage
   }
   try {
     const raw = localStorage.getItem(LOCAL_HISTORY_KEY);
@@ -148,94 +369,63 @@ export async function loadHistory(): Promise<HistoryEntry[]> {
 }
 
 export async function saveHistoryEntry(entry: HistoryEntry): Promise<HistoryEntry[]> {
+  let nextLocal: HistoryEntry[] = [entry];
   try {
     const existingRaw = localStorage.getItem(LOCAL_HISTORY_KEY);
     const existing = existingRaw ? (JSON.parse(existingRaw) as HistoryEntry[]) : [];
-    const nextLocal = [entry, ...existing.filter((i) => i.anilistId !== entry.anilistId)].slice(0, 100);
+    nextLocal = [entry, ...existing.filter((i) => i.anilistId !== entry.anilistId)].slice(0, 100);
     localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(nextLocal));
   } catch {
     // ignore storage errors
   }
 
-  if (isTauriDesktop()) {
-    return tauriInvoke<HistoryEntry[]>('save_watch_history', { entry });
+  if (!isStaticHosting()) {
+    try {
+      const res = await fetch(`${getApiBase()}/api/history`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(entry),
+      });
+      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        const data = (await res.json()) as { items: HistoryEntry[] };
+        return data.items;
+      }
+    } catch {
+      // fallback to localStorage
+    }
   }
-  const res = await fetch('/api/history', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(entry),
-  });
-  if (res.ok) {
-    const data = (await res.json()) as { items: HistoryEntry[] };
-    return data.items;
-  }
-  return [];
+  return nextLocal;
 }
 
 export async function removeHistoryEntry(anilistId?: number): Promise<HistoryEntry[]> {
+  let nextLocal: HistoryEntry[] = [];
   try {
     if (anilistId === undefined) {
       localStorage.removeItem(LOCAL_HISTORY_KEY);
     } else {
       const existingRaw = localStorage.getItem(LOCAL_HISTORY_KEY);
       const existing = existingRaw ? (JSON.parse(existingRaw) as HistoryEntry[]) : [];
-      localStorage.setItem(
-        LOCAL_HISTORY_KEY,
-        JSON.stringify(existing.filter((i) => i.anilistId !== anilistId))
-      );
+      nextLocal = existing.filter((i) => i.anilistId !== anilistId);
+      localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(nextLocal));
     }
   } catch {
     // ignore
   }
 
-  if (isTauriDesktop()) {
-    return tauriInvoke<HistoryEntry[]>('delete_watch_history', { anilistId: anilistId ?? null });
+  if (!isStaticHosting()) {
+    try {
+      const url =
+        anilistId !== undefined
+          ? `${getApiBase()}/api/history/${anilistId}`
+          : `${getApiBase()}/api/history`;
+      const res = await fetch(url, { method: 'DELETE' });
+      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        const data = (await res.json()) as { items: HistoryEntry[] };
+        return data.items;
+      }
+    } catch {
+      // fallback to localStorage
+    }
   }
-  const url = anilistId !== undefined ? `/api/history/${anilistId}` : '/api/history';
-  const res = await fetch(url, { method: 'DELETE' });
-  if (res.ok) {
-    const data = (await res.json()) as { items: HistoryEntry[] };
-    return data.items;
-  }
-  return [];
-}
-
-export async function launchDesktopPlayer(params: {
-  playerKind: PlayerBackend;
-  title: string;
-  episode: number;
-  streamUrl: string;
-  referer: string;
-  origin: string;
-  subtitleUrl?: string;
-  audioUrl?: string;
-  extraFlags?: string;
-}): Promise<string> {
-  if (!isTauriDesktop()) {
-    throw new Error('External player launching requires the Windows/Linux Rust desktop build.');
-  }
-  return tauriInvoke<string>('launch_external_player', {
-    playerKind: params.playerKind,
-    title: params.title,
-    episode: params.episode,
-    streamUrl: params.streamUrl,
-    referer: params.referer,
-    origin: params.origin,
-    subtitleUrl: params.subtitleUrl ?? null,
-    audioUrl: params.audioUrl ?? null,
-    extraFlags: params.extraFlags ?? null,
-  });
-}
-
-export interface DetectedTools {
-  platform: string;
-  hasMpv: boolean;
-  hasVlc: boolean;
-  hasYtDlp: boolean;
-  hasFfmpeg: boolean;
-}
-
-export async function detectDesktopTools(): Promise<DetectedTools | null> {
-  if (!isTauriDesktop()) return null;
-  return tauriInvoke<DetectedTools>('detect_installed_tools');
+  return nextLocal;
 }

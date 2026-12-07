@@ -9,7 +9,9 @@ import {
   getActiveSkipInterval,
   parseAniSkipIntervals,
   parseM3u8Playlist,
+  parseSmartSearchQuery,
   pickBestAnimeSlug,
+  rankAnimeSearchResults,
   selectStreamQuality,
 } from './aniCore';
 import type { StreamSource } from '../types/anime';
@@ -107,4 +109,36 @@ test('cleanCueText strips VTT formatting tags and decodes entities', () => {
   assert.equal(cleanCueText('<b>Beyond Journey&#39;s End</b>'), "Beyond Journey's End");
   assert.equal(cleanCueText('<i>Line 1</i>\n<c.yellow>Line 2 &amp; More</c>'), 'Line 1\nLine 2 & More');
   assert.equal(cleanCueText(''), '');
+});
+
+test('parseSmartSearchQuery expands anime aliases and extracts inline filters', () => {
+  const jjk = parseSmartSearchQuery('jjk');
+  assert.equal(jjk.expandedQuery, 'Jujutsu Kaisen');
+
+  const filtered = parseSmartSearchQuery('aot 2013 genre:action movie');
+  assert.equal(filtered.expandedQuery, 'Attack on Titan');
+  assert.equal(filtered.year, 2013);
+  assert.equal(filtered.genre, 'Action');
+  assert.equal(filtered.format, 'MOVIE');
+});
+
+test('rankAnimeSearchResults ranks exact, typo, and TV results ahead of spin-offs', () => {
+  const sample = [
+    {
+      displayTitle: 'Frieren Mini Anime',
+      title: { english: 'Frieren Mini Anime', romaji: 'Sousou no Frieren Mini' },
+      format: 'ONA',
+      averageScore: 70,
+      seasonYear: 2023,
+    },
+    {
+      displayTitle: 'Frieren: Beyond Journey’s End',
+      title: { english: 'Frieren: Beyond Journey’s End', romaji: 'Sousou no Frieren' },
+      format: 'TV',
+      averageScore: 92,
+      seasonYear: 2023,
+    },
+  ];
+  const ranked = rankAnimeSearchResults(sample, 'friren');
+  assert.equal(ranked[0].displayTitle, 'Frieren: Beyond Journey’s End');
 });

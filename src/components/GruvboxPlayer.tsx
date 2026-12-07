@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
-  ExternalLink,
   FastForward,
   Maximize,
   Minimize,
@@ -20,7 +19,6 @@ import {
 import type {
   AnimeItem,
   AudioMode,
-  PlayerBackend,
   QualityPref,
   SkipInterval,
   StreamResolution,
@@ -29,8 +27,6 @@ import type {
 import {
   fetchAniSkip,
   getHlsProxyBaseUrl,
-  isTauriDesktop,
-  launchDesktopPlayer,
   resolveStream,
 } from '../services/api';
 import {
@@ -40,6 +36,7 @@ import {
   getActiveSkipInterval,
   selectStreamQuality,
 } from '../utils/aniCore';
+import { AdSlot } from './AdSlot';
 
 interface GruvboxPlayerProps {
   anime: AnimeItem;
@@ -47,11 +44,9 @@ interface GruvboxPlayerProps {
   totalEpisodes: number;
   mode: AudioMode;
   quality: QualityPref;
-  playerBackend?: PlayerBackend;
   initialTime?: number;
   autoSkipIntro: boolean;
   autoNextEpisode: boolean;
-  mpvFlags: string;
   onChangeEpisode: (ep: number) => void;
   onChangeMode: (mode: AudioMode) => void;
   onChangeQuality: (quality: QualityPref) => void;
@@ -67,11 +62,9 @@ export function GruvboxPlayer({
   totalEpisodes,
   mode,
   quality,
-  playerBackend = 'builtin',
   initialTime = 0,
   autoSkipIntro,
   autoNextEpisode,
-  mpvFlags,
   onChangeEpisode,
   onChangeMode,
   onChangeQuality,
@@ -101,8 +94,7 @@ export function GruvboxPlayer({
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [desktopFeedback, setDesktopFeedback] = useState<string | null>(null);
-  const [hlsProxyBase, setHlsProxyBase] = useState<string>(() => (isTauriDesktop() ? '' : '/api/hls-proxy'));
+  const hlsProxyBase = getHlsProxyBaseUrl();
   const [seekCue, setSeekCue] = useState<{ side: 'left' | 'right'; seconds: number; key: number } | null>(null);
   const seekCueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -110,16 +102,6 @@ export function GruvboxPlayer({
   const lastSavedBucketRef = useRef<number>(-1);
   const restoredInitialRef = useRef<boolean>(false);
   const autoSkippedKeysRef = useRef<Set<string>>(new Set());
-  const autoLaunchedRef = useRef<string>('');
-
-  useEffect(() => {
-    if (!isTauriDesktop()) return;
-    getHlsProxyBaseUrl()
-      .then((url) => {
-        if (url) setHlsProxyBase(url);
-      })
-      .catch(() => {});
-  }, []);
 
   const activeSkip = useMemo(
     () => getActiveSkipInterval(skipIntervals, currentTime),
@@ -132,7 +114,6 @@ export function GruvboxPlayer({
     setLoadingStream(true);
     setStreamError(null);
     setUseTrailerView(false);
-    setDesktopFeedback(null);
     setActiveCues([]);
     setControlsVisible(true);
     setCurrentTime(initialTime);
@@ -199,7 +180,6 @@ export function GruvboxPlayer({
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !activeSource) return;
-    if (isTauriDesktop() && activeSource.isHls && !hlsProxyBase) return;
 
     if (hlsRef.current) {
       hlsRef.current.destroy();
@@ -243,27 +223,6 @@ export function GruvboxPlayer({
       }
     };
   }, [activeSource, hlsProxyBase]);
-
-  // Auto-launch mpv/vlc on Tauri desktop if configured in Settings
-  useEffect(() => {
-    if (!isTauriDesktop() || playerBackend === 'builtin' || !activeSource) return;
-    const key = `${anime.id}:${episode}:${playerBackend}:${activeSource.url}`;
-    if (autoLaunchedRef.current === key) return;
-    autoLaunchedRef.current = key;
-    launchDesktopPlayer({
-      playerKind: playerBackend,
-      title: anime.displayTitle,
-      episode,
-      streamUrl: activeSource.url,
-      referer: activeSource.referer,
-      origin: activeSource.origin,
-      subtitleUrl: activeSource.subtitleUrl,
-      audioUrl: activeSource.audioUrl,
-      extraFlags: mpvFlags,
-    })
-      .then((msg) => setDesktopFeedback(msg))
-      .catch((err) => setDesktopFeedback((err as Error).message));
-  }, [activeSource, anime.displayTitle, anime.id, episode, mpvFlags, playerBackend]);
 
   // Save initial watch history entry only if no resume timestamp was provided
   useEffect(() => {
@@ -415,26 +374,6 @@ export function GruvboxPlayer({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeSkip, handleSkipInterval, seekBy, toggleFullscreen, togglePlay]);
-
-  const handleLaunchExternal = async (kind: PlayerBackend) => {
-    if (!isTauriDesktop() || !activeSource) return;
-    try {
-      const msg = await launchDesktopPlayer({
-        playerKind: kind,
-        title: anime.displayTitle,
-        episode,
-        streamUrl: activeSource.url,
-        referer: activeSource.referer,
-        origin: activeSource.origin,
-        subtitleUrl: activeSource.subtitleUrl,
-        audioUrl: activeSource.audioUrl,
-        extraFlags: mpvFlags,
-      });
-      setDesktopFeedback(msg);
-    } catch (err) {
-      setDesktopFeedback((err as Error).message);
-    }
-  };
 
   const handlePiP = async () => {
     const video = videoRef.current;
@@ -894,7 +833,7 @@ export function GruvboxPlayer({
             )}
           </div>
 
-          {/* Stream Bar: Sub/Dub, Quality, Subtitle Track, AniSkip Summary, Native Desktop Players */}
+          {/* Stream Bar: Sub/Dub, Quality, Subtitle Track, AniSkip Summary */}
           <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)]">
             <div className="flex flex-wrap items-center gap-3">
               <div role="group" aria-label="Audio track" className="inline-flex p-1 rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)]">
@@ -961,32 +900,7 @@ export function GruvboxPlayer({
                 </span>
               )}
             </div>
-
-            {isTauriDesktop() && activeSource && (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleLaunchExternal('mpv')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg1)] hover:bg-[var(--gb-bg2)] transition-colors cursor-pointer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open in mpv</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleLaunchExternal('vlc')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg1)] hover:bg-[var(--gb-bg2)] transition-colors cursor-pointer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open in VLC</span>
-                </button>
-              </div>
-            )}
           </div>
-
-          {desktopFeedback && (
-            <p className="text-xs font-mono text-[var(--gb-aqua)] px-1">{desktopFeedback}</p>
-          )}
         </div>
 
         {/* Right Episode Rail */}
@@ -1021,6 +935,9 @@ export function GruvboxPlayer({
           </div>
         </aside>
       </div>
+
+      {/* Quiet below-player ad slot (zero overlay or playback interruption) */}
+      <AdSlot placement="player-below" />
     </section>
   );
 }

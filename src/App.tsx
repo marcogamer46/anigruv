@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Search, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Play, Search, X } from 'lucide-react';
 import type {
   AnimeItem,
   AppSettings,
@@ -15,13 +15,16 @@ import {
   saveHistoryEntry,
   searchAnime,
 } from './services/api';
+import { parseSmartSearchQuery } from './utils/aniCore';
 import { TopBar } from './components/TopBar';
 import { AnimeCard } from './components/AnimeCard';
+import { AnimeCover } from './components/AnimeCover';
 import { SeriesModal } from './components/SeriesModal';
 import { GruvboxPlayer } from './components/GruvboxPlayer';
 import { HistoryView } from './components/HistoryView';
 import { ScheduleView } from './components/ScheduleView';
 import { SettingsView } from './components/SettingsView';
+import { AdSlot } from './components/AdSlot';
 
 const SETTINGS_KEY = 'anigruv-settings-v1';
 const THEME_KEY = 'anigruv-theme';
@@ -29,12 +32,21 @@ const THEME_KEY = 'anigruv-theme';
 const DEFAULT_SETTINGS: AppSettings = {
   mode: 'sub',
   quality: 'best',
-  playerBackend: 'builtin',
   autoSkipIntro: false,
   autoNextEpisode: true,
-  downloadDir: '',
-  mpvFlags: '',
+  streamServerUrl: '',
 };
+
+const QUICK_FILTERS: Array<{ id: string; label: string; genre?: string; format?: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'Action', label: 'Action', genre: 'Action' },
+  { id: 'Fantasy', label: 'Fantasy', genre: 'Fantasy' },
+  { id: 'Comedy', label: 'Comedy', genre: 'Comedy' },
+  { id: 'Sci-Fi', label: 'Sci-Fi', genre: 'Sci-Fi' },
+  { id: 'Romance', label: 'Romance', genre: 'Romance' },
+  { id: 'Slice of Life', label: 'Slice of Life', genre: 'Slice of Life' },
+  { id: 'MOVIE', label: 'Movies', format: 'MOVIE' },
+];
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -56,6 +68,7 @@ export default function App() {
 
   const [activeView, setActiveView] = useState<NavView>('discover');
   const [catalogTab, setCatalogTab] = useState<CatalogTab>('trending');
+  const [activeFilterId, setActiveFilterId] = useState<string>('all');
   const [items, setItems] = useState<AnimeItem[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -64,6 +77,11 @@ export default function App() {
   const [activeQuery, setActiveQuery] = useState('');
   const [catalogRetryNonce, setCatalogRetryNonce] = useState(0);
 
+  // Smart Search live suggestions
+  const [suggestions, setSuggestions] = useState<AnimeItem[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const searchBoxRef = useRef<HTMLDivElement>(null);
+
   const [selectedSeries, setSelectedSeries] = useState<AnimeItem | null>(null);
   const [playingSession, setPlayingSession] = useState<{
     anime: AnimeItem;
@@ -71,6 +89,13 @@ export default function App() {
     initialTime?: number;
   } | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+
+  const selectedFilter = useMemo(
+    () => QUICK_FILTERS.find((f) => f.id === activeFilterId) || QUICK_FILTERS[0],
+    [activeFilterId]
+  );
+
+  const parsedQueryPreview = useMemo(() => parseSmartSearchQuery(searchInput), [searchInput]);
 
   // Sync Gruvbox Dark/Light class on <html>
   useEffect(() => {
@@ -106,15 +131,50 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  // Close smart-search dropdown on outside click
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
+        setShowSuggestions(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, []);
+
+  // Live debounced Smart Search autocomplete suggestions
+  useEffect(() => {
+    const q = searchInput.trim();
+    if (q.length < 2) {
+      setSuggestions([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      searchAnime(q, { genre: selectedFilter.genre, format: selectedFilter.format })
+        .then((res) => {
+          if (!cancelled) setSuggestions(res.slice(0, 5));
+        })
+        .catch(() => {
+          if (!cancelled) setSuggestions([]);
+        });
+    }, 260);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [searchInput, selectedFilter.format, selectedFilter.genre]);
+
   // Load catalog or search results
   useEffect(() => {
     let cancelled = false;
     setLoadingCatalog(true);
     setCatalogError(null);
 
+    const hasFilters = Boolean(selectedFilter.genre || selectedFilter.format);
     const request = activeQuery
-      ? searchAnime(activeQuery)
-      : fetchCatalog(catalogTab, 1);
+      ? searchAnime(activeQuery, { genre: selectedFilter.genre, format: selectedFilter.format })
+      : fetchCatalog(catalogTab, 1, hasFilters ? { genre: selectedFilter.genre, format: selectedFilter.format } : undefined);
 
     request
       .then((list) => {
@@ -130,10 +190,11 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeQuery, catalogTab, catalogRetryNonce]);
+  }, [activeQuery, catalogTab, catalogRetryNonce, selectedFilter.format, selectedFilter.genre]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setShowSuggestions(false);
     setActiveView('discover');
     setActiveQuery(searchInput.trim());
   };
@@ -141,10 +202,13 @@ export default function App() {
   const handleClearSearch = () => {
     setSearchInput('');
     setActiveQuery('');
+    setSuggestions([]);
+    setShowSuggestions(false);
   };
 
   const handlePlayEpisode = (anime: AnimeItem, episode: number) => {
     setSelectedSeries(null);
+    setShowSuggestions(false);
     const saved = history.find((h) => h.anilistId === anime.id && h.episode === episode);
     setPlayingSession({ anime, episode, initialTime: saved?.progressSeconds ?? 0 });
   };
@@ -233,11 +297,9 @@ export default function App() {
             }
             mode={settings.mode}
             quality={settings.quality}
-            playerBackend={settings.playerBackend}
             initialTime={playingSession.initialTime ?? 0}
             autoSkipIntro={settings.autoSkipIntro}
             autoNextEpisode={settings.autoNextEpisode}
-            mpvFlags={settings.mpvFlags}
             onChangeEpisode={(ep) => setPlayingSession({ ...playingSession, episode: ep, initialTime: 0 })}
             onChangeMode={(m) => updateSettings({ mode: m })}
             onChangeQuality={(q) => updateSettings({ quality: q })}
@@ -247,100 +309,190 @@ export default function App() {
         ) : activeView === 'discover' ? (
           <section aria-label="Anime catalog" className="max-w-[1440px] mx-auto px-4 sm:px-6 py-8 space-y-6">
             {/* Search & Filter Toolbar */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[var(--gb-border)] pb-5">
-              <div className="flex flex-wrap items-center gap-4">
-                <h1 className="font-display text-2xl font-bold text-[var(--gb-fg0)]">
-                  {activeQuery ? `Results for "${activeQuery}"` : 'Discover Anime'}
-                </h1>
+            <div className="space-y-4 border-b border-[var(--gb-border)] pb-5">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-4">
+                  <h1 className="font-display text-2xl font-bold text-[var(--gb-fg0)]">
+                    {activeQuery ? `Results for "${activeQuery}"` : 'Discover Anime'}
+                  </h1>
 
-                {!activeQuery && (
+                  {!activeQuery && (
+                    <div
+                      role="group"
+                      aria-label="Catalog feed"
+                      className="inline-flex p-1 rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg1)]"
+                    >
+                      {(
+                        [
+                          { id: 'trending', label: 'Trending' },
+                          { id: 'popular', label: 'Popular' },
+                          { id: 'airing', label: 'Airing' },
+                        ] as Array<{ id: CatalogTab; label: string }>
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setCatalogTab(tab.id)}
+                          className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            catalogTab === tab.id
+                              ? 'bg-[var(--gb-bg0)] text-[var(--gb-orange)]'
+                              : 'text-[var(--gb-fg3)] hover:text-[var(--gb-fg0)]'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <div ref={searchBoxRef} className="relative flex-1 sm:flex-initial">
+                    <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
+                      <label htmlFor="anime-search-input" className="sr-only">
+                        Search anime
+                      </label>
+                      <div className="relative flex-1 sm:w-80">
+                        <Search
+                          className="w-4 h-4 text-[var(--gb-fg4)] absolute left-3 top-1/2 -translate-y-1/2"
+                          aria-hidden="true"
+                        />
+                        <input
+                          id="anime-search-input"
+                          type="text"
+                          autoComplete="off"
+                          value={searchInput}
+                          onFocus={() => setShowSuggestions(true)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') setShowSuggestions(false);
+                          }}
+                          onChange={(e) => {
+                            setSearchInput(e.target.value);
+                            setShowSuggestions(true);
+                          }}
+                          placeholder="Smart search (e.g. Frieren, jjk, aot 2023, movie)..."
+                          className="w-full pl-9 pr-8 py-2 text-sm rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg0)] placeholder:text-[var(--gb-fg4)] focus-visible:outline-2 focus-visible:outline-[var(--gb-orange)]"
+                        />
+                        {(searchInput || activeQuery) && (
+                          <button
+                            type="button"
+                            onClick={handleClearSearch}
+                            aria-label="Clear search"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[var(--gb-fg4)] hover:text-[var(--gb-fg0)] cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="submit"
+                        className="px-4 py-2 text-xs font-semibold rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7] hover:bg-[var(--gb-orange)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Search
+                      </button>
+                    </form>
+
+                    {/* Live Smart Search Suggestions */}
+                    {showSuggestions && suggestions.length > 0 && (
+                      <div
+                        role="listbox"
+                        aria-label="Smart search suggestions"
+                        className="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg0)] shadow-2xl overflow-hidden divide-y divide-[var(--gb-border-subtle)]"
+                      >
+                        {parsedQueryPreview.expandedQuery !== parsedQueryPreview.textQuery && (
+                          <div className="px-3 py-1.5 text-[11px] font-mono text-[var(--gb-aqua)] bg-[var(--gb-bg1)]">
+                            Smart match: {parsedQueryPreview.expandedQuery}
+                          </div>
+                        )}
+                        {suggestions.map((sug) => (
+                          <div
+                            key={sug.id}
+                            className="flex items-center justify-between gap-2 px-3 py-2 hover:bg-[var(--gb-bg1)] transition-colors"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowSuggestions(false);
+                                setSelectedSeries(sug);
+                              }}
+                              className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                            >
+                              <div className="w-9 h-12 shrink-0 rounded overflow-hidden border border-[var(--gb-border)]">
+                                <AnimeCover src={sug.coverImage} alt={sug.displayTitle} className="w-full h-full" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-semibold text-[var(--gb-fg0)] truncate">
+                                  {sug.displayTitle}
+                                </p>
+                                <p className="text-[11px] text-[var(--gb-fg4)] tabular-nums truncate">
+                                  {[
+                                    sug.seasonYear,
+                                    sug.format,
+                                    sug.episodes ? `${sug.episodes} eps` : null,
+                                    sug.averageScore ? `${(sug.averageScore / 10).toFixed(1)}` : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handlePlayEpisode(sug, historyMap.get(sug.id) ?? 1)}
+                              aria-label={`Watch ${sug.displayTitle}`}
+                              className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7] hover:bg-[var(--gb-orange)] shrink-0 cursor-pointer"
+                            >
+                              <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Sub / Dub Switch */}
                   <div
                     role="group"
-                    aria-label="Catalog feed"
+                    aria-label="Audio preference"
                     className="inline-flex p-1 rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg1)]"
                   >
-                    {(
-                      [
-                        { id: 'trending', label: 'Trending' },
-                        { id: 'popular', label: 'Popular' },
-                        { id: 'airing', label: 'Airing' },
-                      ] as Array<{ id: CatalogTab; label: string }>
-                    ).map((tab) => (
+                    {(['sub', 'dub'] as const).map((m) => (
                       <button
-                        key={tab.id}
+                        key={m}
                         type="button"
-                        onClick={() => setCatalogTab(tab.id)}
-                        className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                          catalogTab === tab.id
+                        onClick={() => updateSettings({ mode: m })}
+                        className={`px-3 py-1.5 text-xs font-semibold uppercase rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          settings.mode === m
                             ? 'bg-[var(--gb-bg0)] text-[var(--gb-orange)]'
                             : 'text-[var(--gb-fg3)] hover:text-[var(--gb-fg0)]'
                         }`}
                       >
-                        {tab.label}
+                        {m}
                       </button>
                     ))}
                   </div>
-                )}
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
-                <form onSubmit={handleSearchSubmit} className="flex items-center gap-2 flex-1 sm:flex-initial">
-                  <label htmlFor="anime-search-input" className="sr-only">
-                    Search anime
-                  </label>
-                  <div className="relative flex-1 sm:w-72">
-                    <Search
-                      className="w-4 h-4 text-[var(--gb-fg4)] absolute left-3 top-1/2 -translate-y-1/2"
-                      aria-hidden="true"
-                    />
-                    <input
-                      id="anime-search-input"
-                      type="text"
-                      value={searchInput}
-                      onChange={(e) => setSearchInput(e.target.value)}
-                      placeholder="Search anime (e.g. Frieren, One Piece)..."
-                      className="w-full pl-9 pr-8 py-2 text-sm rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg0)] placeholder:text-[var(--gb-fg4)] focus-visible:outline-2 focus-visible:outline-[var(--gb-orange)]"
-                    />
-                    {(searchInput || activeQuery) && (
-                      <button
-                        type="button"
-                        onClick={handleClearSearch}
-                        aria-label="Clear search"
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[var(--gb-fg4)] hover:text-[var(--gb-fg0)] cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 text-xs font-semibold rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7] hover:bg-[var(--gb-orange)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    Search
-                  </button>
-                </form>
-
-                {/* Sub / Dub Switch */}
-                <div
-                  role="group"
-                  aria-label="Audio preference"
-                  className="inline-flex p-1 rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg1)]"
-                >
-                  {(['sub', 'dub'] as const).map((m) => (
+              {/* Genre & Format Filter Strip */}
+              <div role="group" aria-label="Genre and format filters" className="flex flex-wrap items-center gap-2">
+                {QUICK_FILTERS.map((f) => {
+                  const active = activeFilterId === f.id;
+                  return (
                     <button
-                      key={m}
+                      key={f.id}
                       type="button"
-                      onClick={() => updateSettings({ mode: m })}
-                      className={`px-3 py-1.5 text-xs font-semibold uppercase rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                        settings.mode === m
-                          ? 'bg-[var(--gb-bg0)] text-[var(--gb-orange)]'
-                          : 'text-[var(--gb-fg3)] hover:text-[var(--gb-fg0)]'
+                      onClick={() => setActiveFilterId(f.id)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'border-[var(--gb-orange)] bg-[var(--gb-bg1)] text-[var(--gb-orange)]'
+                          : 'border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg3)] hover:text-[var(--gb-fg0)]'
                       }`}
                     >
-                      {m}
+                      {f.label}
                     </button>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -368,25 +520,33 @@ export default function App() {
             ) : items.length === 0 ? (
               <div className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)] p-10 text-center space-y-3">
                 <h2 className="font-display text-lg font-semibold text-[var(--gb-fg0)]">No matching anime found</h2>
-                <p className="text-sm text-[var(--gb-fg3)]">Try another title or clear your search filter.</p>
+                <p className="text-sm text-[var(--gb-fg3)]">Try another title, alias (like jjk or aot), or reset your filters.</p>
                 <button
                   type="button"
-                  onClick={handleClearSearch}
+                  onClick={() => {
+                    handleClearSearch();
+                    setActiveFilterId('all');
+                  }}
                   className="px-4 py-2 text-xs font-semibold rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7] cursor-pointer"
                 >
                   Reset Search
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-                {items.map((anime) => (
-                  <AnimeCard
-                    key={anime.id}
-                    anime={anime}
-                    onOpen={setSelectedSeries}
-                    onQuickPlay={(a) => handlePlayEpisode(a, historyMap.get(a.id) ?? 1)}
-                  />
-                ))}
+              <div className="space-y-8">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+                  {items.map((anime) => (
+                    <AnimeCard
+                      key={anime.id}
+                      anime={anime}
+                      onOpen={setSelectedSeries}
+                      onQuickPlay={(a) => handlePlayEpisode(a, historyMap.get(a.id) ?? 1)}
+                    />
+                  ))}
+                </div>
+
+                {/* Unobtrusive bottom-of-grid AdSense slot */}
+                <AdSlot placement="catalog-footer" />
               </div>
             )}
           </section>

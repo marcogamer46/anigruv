@@ -251,3 +251,189 @@ export function pickBestAnimeSlug(
 
   return best ?? candidates.find((c) => (wantDub ? c.slug.endsWith('-dub') : !c.slug.endsWith('-dub'))) ?? candidates[0];
 }
+
+const ANIME_ALIAS_MAP: Record<string, string> = {
+  aot: 'Attack on Titan',
+  snk: 'Shingeki no Kyojin',
+  jjk: 'Jujutsu Kaisen',
+  csm: 'Chainsaw Man',
+  opm: 'One Punch Man',
+  mha: 'My Hero Academia',
+  bnha: 'My Hero Academia',
+  kny: 'Demon Slayer Kimetsu no Yaiba',
+  ds: 'Demon Slayer',
+  fma: 'Fullmetal Alchemist',
+  fmab: 'Fullmetal Alchemist Brotherhood',
+  sao: 'Sword Art Online',
+  hxh: 'Hunter x Hunter',
+  rezero: 'Re:ZERO Starting Life in Another World',
+  're zero': 'Re:ZERO Starting Life in Another World',
+  tensura: 'That Time I Got Reincarnated as a Slime',
+  slime: 'That Time I Got Reincarnated as a Slime',
+  oshinoko: 'Oshi no Ko',
+  konosuba: 'KONOSUBA',
+  konasuba: 'KONOSUBA',
+  dandadan: 'DAN DA DAN',
+  onepiece: 'One Piece',
+  dbz: 'Dragon Ball Z',
+  dbs: 'Dragon Ball Super',
+  'bleach tybw': 'Bleach Thousand-Year Blood War',
+  tybw: 'Bleach Thousand-Year Blood War',
+  'mob psycho': 'Mob Psycho 100',
+  apothecary: 'The Apothecary Diaries',
+  friren: 'Frieren',
+  jujitsu: 'Jujutsu Kaisen',
+  chainsw: 'Chainsaw Man',
+};
+
+export interface SmartSearchParsed {
+  raw: string;
+  textQuery: string;
+  expandedQuery: string;
+  year: number | null;
+  format: 'TV' | 'MOVIE' | 'OVA' | 'ONA' | 'SPECIAL' | null;
+  genre: string | null;
+}
+
+export function parseSmartSearchQuery(raw: string): SmartSearchParsed {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { raw: '', textQuery: '', expandedQuery: '', year: null, format: null, genre: null };
+  }
+
+  let year: number | null = null;
+  let format: SmartSearchParsed['format'] = null;
+  let genre: string | null = null;
+  const remaining: string[] = [];
+
+  for (const token of trimmed.split(/\s+/)) {
+    const lower = token.toLowerCase();
+    if (/^year:(19\d{2}|20\d{2})$/.test(lower)) {
+      year = Number.parseInt(lower.slice(5), 10);
+    } else if (/^(19\d{2}|20\d{2})$/.test(lower)) {
+      year = Number.parseInt(lower, 10);
+    } else if (/^genre:([a-z-]+)$/i.test(lower)) {
+      const g = token.slice(6).replace(/-/g, ' ');
+      genre = g.charAt(0).toUpperCase() + g.slice(1);
+    } else if (lower === 'format:movie' || lower === 'movie') {
+      format = 'MOVIE';
+    } else if (lower === 'format:tv') {
+      format = 'TV';
+    } else if (lower === 'format:ova' || lower === 'ova') {
+      format = 'OVA';
+    } else if (lower === 'format:ona' || lower === 'ona') {
+      format = 'ONA';
+    } else {
+      remaining.push(token);
+    }
+  }
+
+  const textQuery = remaining.join(' ').trim();
+  const normalizedKey = textQuery.toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
+  const expandedQuery = ANIME_ALIAS_MAP[normalizedKey] || textQuery;
+
+  return {
+    raw: trimmed,
+    textQuery,
+    expandedQuery,
+    year,
+    format,
+    genre,
+  };
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => i);
+  for (let j = 1; j <= b.length; j++) {
+    let prev = dp[0];
+    dp[0] = j;
+    for (let i = 1; i <= a.length; i++) {
+      const temp = dp[i];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i] = Math.min(dp[i] + 1, dp[i - 1] + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return dp[a.length];
+}
+
+function normalizeTitleForSearch(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[’'`]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function rankAnimeSearchResults<
+  T extends {
+    displayTitle: string;
+    title: { english: string | null; romaji: string };
+    format: string | null;
+    averageScore: number | null;
+    seasonYear: number | null;
+  },
+>(items: T[], rawQuery: string): T[] {
+  const parsed = parseSmartSearchQuery(rawQuery);
+  const queryNorm = normalizeTitleForSearch(parsed.expandedQuery || parsed.textQuery || rawQuery);
+  if (!queryNorm) return items;
+
+  const queryTokens = queryNorm.split(' ').filter(Boolean);
+
+  const scored = items.map((item, idx) => {
+    const titles = [item.displayTitle, item.title.english || '', item.title.romaji]
+      .map(normalizeTitleForSearch)
+      .filter(Boolean);
+
+    let bestTitleScore = 0;
+    for (const t of titles) {
+      let s = 0;
+      if (t === queryNorm) s += 120;
+      else if (t.startsWith(queryNorm)) s += 85;
+      else if (t.includes(queryNorm)) s += 60;
+
+      const candTokens = t.split(' ').filter(Boolean);
+      for (const qt of queryTokens) {
+        if (candTokens.includes(qt)) {
+          s += 24;
+        } else if (candTokens.some((ct) => ct.startsWith(qt))) {
+          s += 16;
+        } else {
+          // Fuzzy typo tolerance per word
+          const bestFuzzy = candTokens.reduce((acc, ct) => {
+            const dist = levenshteinDistance(qt, ct);
+            const maxLen = Math.max(qt.length, ct.length);
+            if (maxLen >= 4 && dist <= 2) return Math.max(acc, 18 - dist * 5);
+            return acc;
+          }, 0);
+          s += bestFuzzy;
+        }
+      }
+      if (s > bestTitleScore) bestTitleScore = s;
+    }
+
+    const formatBoost =
+      !parsed.format && item.format === 'TV'
+        ? 10
+        : parsed.format && item.format === parsed.format
+          ? 25
+          : 0;
+    const scoreBoost = item.averageScore ? item.averageScore * 0.12 : 0;
+    const yearBoost = parsed.year && item.seasonYear === parsed.year ? 20 : 0;
+
+    return {
+      item,
+      idx,
+      score: bestTitleScore + formatBoost + scoreBoost + yearBoost,
+    };
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  return scored.map((s) => s.item);
+}
+

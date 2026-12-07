@@ -1,7 +1,6 @@
 export type ThemeMode = 'dark' | 'light';
 export type AudioMode = 'sub' | 'dub';
 export type QualityPref = 'best' | '1080p' | '720p' | '480p' | '360p';
-export type PlayerBackend = 'builtin' | 'mpv' | 'vlc';
 export type CatalogTab = 'trending' | 'popular' | 'airing';
 export type NavView = 'discover' | 'history' | 'schedule' | 'settings';
 
@@ -101,9 +100,7 @@ export interface ScheduleItem {
 export interface AppSettings {
   mode: AudioMode;
   quality: QualityPref;
-  playerBackend: PlayerBackend;
   autoSkipIntro: boolean;
   autoNextEpisode: boolean;
-  downloadDir: string;
-  mpvFlags: string;
+  streamServerUrl: string;
 }

@@ -4,6 +4,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { parseSmartSearchQuery, rankAnimeSearchResults } from './src/utils/aniCore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -414,6 +415,15 @@ async function resolveGogoMegaPlay(title: string, romaji: string, ep: string, mo
 async function startServer() {
   const app = express();
   app.use(express.json());
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    next();
+  });
 
   const MEDIA_FIELDS = `
     id
@@ -437,6 +447,8 @@ async function startServer() {
   app.get('/api/catalog', async (req, res) => {
     try {
       const tab = String(req.query.tab || 'trending');
+      const genre = String(req.query.genre || '').trim();
+      const format = String(req.query.format || '').trim();
       const page = Math.max(1, Number(req.query.page || 1));
       const sort =
         tab === 'popular'
@@ -445,17 +457,23 @@ async function startServer() {
             ? ['TRENDING_DESC', 'POPULARITY_DESC']
             : ['TRENDING_DESC'];
       const statusFilter = tab === 'airing' ? ', status: RELEASING' : '';
+      const genreClause = genre ? ', genre_in: $genreIn' : '';
+      const formatClause = format ? ', format: $format' : '';
 
       const query = `
-        query ($page: Int, $sort: [MediaSort]) {
+        query ($page: Int, $sort: [MediaSort]${genre ? ', $genreIn: [String]' : ''}${format ? ', $format: MediaFormat' : ''}) {
           Page(page: $page, perPage: 24) {
-            media(type: ANIME, sort: $sort, isAdult: false${statusFilter}) {
+            media(type: ANIME, sort: $sort, isAdult: false${statusFilter}${genreClause}${formatClause}) {
               ${MEDIA_FIELDS}
             }
           }
         }
       `;
-      const data = (await queryAniList(query, { page, sort })) as { Page: { media: AniListMedia[] } };
+      const variables: Record<string, unknown> = { page, sort };
+      if (genre) variables.genreIn = [genre];
+      if (format) variables.format = format;
+
+      const data = (await queryAniList(query, variables)) as { Page: { media: AniListMedia[] } };
       res.json({ items: data.Page.media.map(mapAniListMedia) });
     } catch (err) {
       res.status(502).json({ error: (err as Error).message, items: [] });
@@ -464,20 +482,60 @@ async function startServer() {
 
   app.get('/api/search', async (req, res) => {
     try {
-      const q = String(req.query.q || '').trim();
-      if (!q) return res.json({ items: [] });
+      const rawQ = String(req.query.q || '').trim();
+      const extraGenre = String(req.query.genre || '').trim();
+      const extraFormat = String(req.query.format || '').trim();
+      if (!rawQ && !extraGenre && !extraFormat) return res.json({ items: [] });
 
-      const query = `
-        query ($search: String) {
-          Page(page: 1, perPage: 24) {
-            media(search: $search, type: ANIME, isAdult: false, sort: [SEARCH_MATCH, POPULARITY_DESC]) {
-              ${MEDIA_FIELDS}
+      const parsed = parseSmartSearchQuery(rawQ);
+      const searchText = parsed.expandedQuery || parsed.textQuery;
+      const genre = extraGenre || parsed.genre || '';
+      const format = extraFormat || parsed.format || '';
+      const year = parsed.year;
+
+      const runSearch = async (term: string) => {
+        const varDefs = [
+          term ? '$search: String' : null,
+          genre ? '$genreIn: [String]' : null,
+          format ? '$format: MediaFormat' : null,
+          year ? '$seasonYear: Int' : null,
+        ].filter(Boolean);
+        const args = [
+          term ? 'search: $search' : null,
+          genre ? 'genre_in: $genreIn' : null,
+          format ? 'format: $format' : null,
+          year ? 'seasonYear: $seasonYear' : null,
+        ].filter(Boolean);
+        const sortOrder = term ? '[SEARCH_MATCH, POPULARITY_DESC]' : '[POPULARITY_DESC]';
+
+        const query = `
+          query (${varDefs.join(', ')}) {
+            Page(page: 1, perPage: 24) {
+              media(${args.join(', ')}, type: ANIME, isAdult: false, sort: ${sortOrder}) {
+                ${MEDIA_FIELDS}
+              }
             }
           }
-        }
-      `;
-      const data = (await queryAniList(query, { search: q })) as { Page: { media: AniListMedia[] } };
-      res.json({ items: data.Page.media.map(mapAniListMedia) });
+        `;
+        const vars: Record<string, unknown> = {};
+        if (term) vars.search = term;
+        if (genre) vars.genreIn = [genre];
+        if (format) vars.format = format;
+        if (year) vars.seasonYear = year;
+
+        const data = (await queryAniList(query, vars)) as { Page: { media: AniListMedia[] } };
+        return data.Page.media.map(mapAniListMedia);
+      };
+
+      let items = await runSearch(searchText);
+      // Fallback for minor typos by probing prefix if full search returned nothing
+      if (items.length === 0 && searchText.length >= 4) {
+        const prefix = searchText.slice(0, Math.max(3, Math.floor(searchText.length * 0.6)));
+        items = await runSearch(prefix);
+      }
+
+      const ranked = rawQ ? rankAnimeSearchResults(items, rawQ) : items;
+      res.json({ items: ranked, parsed });
     } catch (err) {
       res.status(502).json({ error: (err as Error).message, items: [] });
     }

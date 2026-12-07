@@ -6,9 +6,24 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    base: process.env.GITHUB_PAGES === 'true' ? '/anigruv/' : '/',
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'inject-adsense-head',
+        transformIndexHtml(html: string) {
+          const client = (process.env.VITE_ADSENSE_CLIENT || '').trim();
+          if (!client || !/^ca-pub-\d+$/.test(client)) {
+            return html;
+          }
+          const tags = [
+            `    <meta name="google-adsense-account" content="${client}" />`,
+            `    <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(client)}" crossorigin="anonymous"></script>`,
+          ].join('\n');
+          return html.replace('</head>', `${tags}\n  </head>`);
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
