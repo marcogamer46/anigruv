@@ -14,6 +14,7 @@ export function ScheduleView({ onOpenAnime }: ScheduleViewProps) {
   const [scheduleRows, setScheduleRows] = useState<ScheduleItem[]>([]);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  const [hasSearched, setHasSearched] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -36,6 +37,7 @@ export function ScheduleView({ onOpenAnime }: ScheduleViewProps) {
   const handleScheduleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
+    setHasSearched(true);
     try {
       const rows = await fetchSchedule(query);
       setScheduleRows(rows);
@@ -120,38 +122,44 @@ export function ScheduleView({ onOpenAnime }: ScheduleViewProps) {
       </div>
 
       {/* AnimeSchedule Table */}
-      {scheduleRows.length > 0 && (
+      {(scheduleRows.length > 0 || hasSearched) && (
         <div className="space-y-3">
           <div className="flex items-center gap-2">
             <Calendar className="w-4 h-4 text-[var(--gb-aqua)]" aria-hidden="true" />
             <h2 className="font-display text-lg font-semibold text-[var(--gb-fg0)]">AnimeSchedule Directory</h2>
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)]">
-            <table className="w-full text-left border-collapse text-sm">
-              <thead>
-                <tr className="border-b border-[var(--gb-border)] text-xs text-[var(--gb-fg4)] bg-[var(--gb-bg0-h)]">
-                  <th className="py-3 px-4 font-semibold">Title</th>
-                  <th className="py-3 px-4 font-semibold">Status</th>
-                  <th className="py-3 px-4 font-semibold text-right">Year</th>
-                </tr>
-              </thead>
-              <tbody>
-                {scheduleRows.map((row) => (
-                  <tr
-                    key={row.id}
-                    className="border-b border-[var(--gb-border-subtle)] last:border-b-0 hover:bg-[var(--gb-bg2)]/40 transition-colors"
-                  >
-                    <td className="py-3 px-4 font-medium text-[var(--gb-fg0)]">{row.title}</td>
-                    <td className="py-3 px-4 text-xs font-mono text-[var(--gb-aqua)]">{row.status}</td>
-                    <td className="py-3 px-4 text-right font-mono text-xs text-[var(--gb-fg3)] tabular-nums">
-                      {row.year ?? '—'}
-                    </td>
+          {scheduleRows.length === 0 ? (
+            <div className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)] p-6 text-sm text-[var(--gb-fg3)]">
+              No matching airing entries found for &ldquo;{query}&rdquo;.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)]">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-[var(--gb-border)] text-xs text-[var(--gb-fg4)] bg-[var(--gb-bg0-h)]">
+                    <th className="py-3 px-4 font-semibold">Title</th>
+                    <th className="py-3 px-4 font-semibold">Status</th>
+                    <th className="py-3 px-4 font-semibold text-right">Year</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {scheduleRows.map((row) => (
+                    <tr
+                      key={row.id}
+                      className="border-b border-[var(--gb-border-subtle)] last:border-b-0 hover:bg-[var(--gb-bg2)]/40 transition-colors"
+                    >
+                      <td className="py-3 px-4 font-medium text-[var(--gb-fg0)]">{row.title}</td>
+                      <td className="py-3 px-4 text-xs font-mono text-[var(--gb-aqua)]">{row.status}</td>
+                      <td className="py-3 px-4 text-right font-mono text-xs text-[var(--gb-fg3)] tabular-nums">
+                        {row.year ?? '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </section>

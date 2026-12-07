@@ -155,7 +155,7 @@ function signMegaPlayUrl(fileUrl: string, mode: string): string {
   const pathMatch = signed.match(/\/([a-f0-9]{32})\/([a-f0-9]{32})\//i);
   if (pathMatch && !/[?&]token=/.test(signed)) {
     const pathKey = `${pathMatch[1].toLowerCase()}/${pathMatch[2].toLowerCase()}`;
-    const exp = Math.floor(Date.now() / 1000) + 90;
+    const exp = Math.floor(Date.now() / 1000) + 14400;
     const msg = `${exp}|${pathKey}`;
     const sig = crypto.createHmac('sha256', CDN_TOKEN_SECRET).update(msg).digest();
     const token = `${b64UrlEncode(msg)}.${b64UrlEncode(sig)}`;
@@ -267,7 +267,10 @@ async function resolveGogoMegaPlay(title: string, romaji: string, ep: string, mo
     headers: { 'User-Agent': USER_AGENT },
     signal: AbortSignal.timeout(7000),
   });
-  if (!epRes.ok) return null;
+  if (!epRes.ok) {
+    slugCache.delete(cacheKey);
+    return null;
+  }
   const epHtml = await epRes.text();
 
   const vidMatch = epHtml.match(/(?:data-video|iframe[^>]+src)="(https?:[^"]+)"/);

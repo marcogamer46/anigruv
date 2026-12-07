@@ -28,6 +28,7 @@ import type {
 } from '../types/anime';
 import {
   fetchAniSkip,
+  getHlsProxyBaseUrl,
   isTauriDesktop,
   launchDesktopPlayer,
   resolveStream,
@@ -45,6 +46,8 @@ interface GruvboxPlayerProps {
   totalEpisodes: number;
   mode: AudioMode;
   quality: QualityPref;
+  playerBackend?: PlayerBackend;
+  initialTime?: number;
   autoSkipIntro: boolean;
   autoNextEpisode: boolean;
   mpvFlags: string;
@@ -63,6 +66,8 @@ export function GruvboxPlayer({
   totalEpisodes,
   mode,
   quality,
+  playerBackend = 'builtin',
+  initialTime = 0,
   autoSkipIntro,
   autoNextEpisode,
   mpvFlags,
@@ -93,9 +98,23 @@ export function GruvboxPlayer({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [desktopFeedback, setDesktopFeedback] = useState<string | null>(null);
+  const [hlsProxyBase, setHlsProxyBase] = useState<string>(() => (isTauriDesktop() ? '' : '/api/hls-proxy'));
   const [seekCue, setSeekCue] = useState<{ side: 'left' | 'right'; seconds: number; key: number } | null>(null);
   const seekCueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSavedBucketRef = useRef<number>(-1);
+  const restoredInitialRef = useRef<boolean>(false);
+  const autoSkippedKeysRef = useRef<Set<string>>(new Set());
+  const autoLaunchedRef = useRef<string>('');
+
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    getHlsProxyBaseUrl()
+      .then((url) => {
+        if (url) setHlsProxyBase(url);
+      })
+      .catch(() => {});
+  }, []);
 
   const activeSkip = useMemo(
     () => getActiveSkipInterval(skipIntervals, currentTime),
@@ -109,7 +128,10 @@ export function GruvboxPlayer({
     setStreamError(null);
     setUseTrailerView(false);
     setDesktopFeedback(null);
-    setCurrentTime(0);
+    setCurrentTime(initialTime);
+    lastSavedBucketRef.current = -1;
+    restoredInitialRef.current = false;
+    autoSkippedKeysRef.current.clear();
 
     Promise.all([
       resolveStream({
@@ -170,6 +192,7 @@ export function GruvboxPlayer({
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !activeSource) return;
+    if (isTauriDesktop() && activeSource.isHls && !hlsProxyBase) return;
 
     if (hlsRef.current) {
       hlsRef.current.destroy();
@@ -177,8 +200,8 @@ export function GruvboxPlayer({
     }
 
     const playbackUrl =
-      !isTauriDesktop() && activeSource.isHls
-        ? `/api/hls-proxy?${new URLSearchParams({
+      activeSource.isHls && hlsProxyBase
+        ? `${hlsProxyBase}?${new URLSearchParams({
             url: activeSource.url,
             referer: activeSource.referer || '',
             origin: activeSource.origin || '',
@@ -212,18 +235,45 @@ export function GruvboxPlayer({
         hlsRef.current = null;
       }
     };
-  }, [activeSource]);
+  }, [activeSource, hlsProxyBase]);
 
-  // Save watch progress entry on episode open
+  // Auto-launch mpv/vlc on Tauri desktop if configured in Settings
   useEffect(() => {
-    onSaveProgress(episode, 0, duration || 1440);
+    if (!isTauriDesktop() || playerBackend === 'builtin' || !activeSource) return;
+    const key = `${anime.id}:${episode}:${playerBackend}:${activeSource.url}`;
+    if (autoLaunchedRef.current === key) return;
+    autoLaunchedRef.current = key;
+    launchDesktopPlayer({
+      playerKind: playerBackend,
+      title: anime.displayTitle,
+      episode,
+      streamUrl: activeSource.url,
+      referer: activeSource.referer,
+      origin: activeSource.origin,
+      subtitleUrl: activeSource.subtitleUrl,
+      audioUrl: activeSource.audioUrl,
+      extraFlags: mpvFlags,
+    })
+      .then((msg) => setDesktopFeedback(msg))
+      .catch((err) => setDesktopFeedback((err as Error).message));
+  }, [activeSource, anime.displayTitle, anime.id, episode, mpvFlags, playerBackend]);
+
+  // Save initial watch history entry only if no resume timestamp was provided
+  useEffect(() => {
+    if (initialTime <= 0) {
+      onSaveProgress(episode, 0, duration || 1440);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [anime.id, episode]);
 
-  // Auto-skip OP/ED if enabled
+  // Auto-skip each OP/ED once if enabled (so manual -10s rewind is never undone)
   useEffect(() => {
     if (autoSkipIntro && activeSkip && videoRef.current) {
-      videoRef.current.currentTime = activeSkip.endTime;
+      const segKey = `${activeSkip.skipType}-${activeSkip.startTime}`;
+      if (!autoSkippedKeysRef.current.has(segKey)) {
+        autoSkippedKeysRef.current.add(segKey);
+        videoRef.current.currentTime = activeSkip.endTime;
+      }
     }
   }, [autoSkipIntro, activeSkip]);
 
@@ -374,14 +424,22 @@ export function GruvboxPlayer({
   };
 
   const proxiedSubtitleUrl = useMemo(() => {
-    if (!selectedSubUrl) return '';
-    if (isTauriDesktop()) return selectedSubUrl;
-    return `/api/hls-proxy?${new URLSearchParams({
+    if (!selectedSubUrl || !hlsProxyBase) return '';
+    return `${hlsProxyBase}?${new URLSearchParams({
       url: selectedSubUrl,
       referer: activeSource?.referer || 'https://megaplay.buzz/',
       origin: activeSource?.origin || 'https://megaplay.buzz',
     }).toString()}`;
-  }, [selectedSubUrl, activeSource?.referer, activeSource?.origin]);
+  }, [selectedSubUrl, activeSource?.referer, activeSource?.origin, hlsProxyBase]);
+
+  // Ensure dynamic WebVTT track switches visibility immediately in Chromium & WebKit
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !video.textTracks) return;
+    for (let i = 0; i < video.textTracks.length; i++) {
+      video.textTracks[i].mode = proxiedSubtitleUrl && i === 0 ? 'showing' : 'disabled';
+    }
+  }, [proxiedSubtitleUrl, activeSource]);
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const availableSubtitles = activeSource?.subtitles || [];
@@ -464,15 +522,23 @@ export function GruvboxPlayer({
                   onPause={() => setIsPlaying(false)}
                   onLoadedMetadata={(e) => {
                     const v = e.currentTarget;
-                    setDuration(v.duration || 0);
+                    const mediaDuration = v.duration || 0;
+                    setDuration(mediaDuration);
                     v.volume = volume;
                     v.muted = muted;
                     v.playbackRate = playbackRate;
+                    if (!restoredInitialRef.current && initialTime > 5 && (mediaDuration <= 0 || initialTime < mediaDuration - 10)) {
+                      restoredInitialRef.current = true;
+                      v.currentTime = initialTime;
+                      setCurrentTime(initialTime);
+                    }
                   }}
                   onTimeUpdate={(e) => {
                     const v = e.currentTarget;
                     setCurrentTime(v.currentTime);
-                    if (Math.floor(v.currentTime) % 10 === 0) {
+                    const bucket = Math.floor(v.currentTime / 10);
+                    if (bucket > 0 && bucket !== lastSavedBucketRef.current) {
+                      lastSavedBucketRef.current = bucket;
                       onSaveProgress(episode, v.currentTime, v.duration || 1440);
                     }
                   }}

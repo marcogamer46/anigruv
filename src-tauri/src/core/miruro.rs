@@ -8,6 +8,23 @@ const USER_AGENT: &str =
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SubtitleTrack {
+    pub label: String,
+    pub url: String,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkipInterval {
+    pub skip_type: String,
+    pub start_time: f64,
+    pub end_time: f64,
+    pub episode_length: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StreamSource {
     pub quality: String,
     pub server: String,
@@ -17,6 +34,7 @@ pub struct StreamSource {
     pub is_hls: bool,
     pub audio_url: Option<String>,
     pub subtitle_url: Option<String>,
+    pub subtitles: Option<Vec<SubtitleTrack>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,9 +46,10 @@ pub struct StreamResolution {
     pub sources: Vec<StreamSource>,
     pub selected: Option<StreamSource>,
     pub cli_command: String,
+    pub skip_intervals: Option<Vec<SkipInterval>>,
 }
 
-fn resolve_playlist_url(entry: &str, master_url: &str) -> String {
+pub fn resolve_playlist_url(entry: &str, master_url: &str) -> String {
     let trimmed = entry.trim();
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         return trimmed.to_string();
@@ -54,7 +73,7 @@ fn resolve_playlist_url(entry: &str, master_url: &str) -> String {
     trimmed.to_string()
 }
 
-fn parse_m3u8_variants(playlist: &str, master_url: &str) -> Vec<(String, String)> {
+pub fn parse_m3u8_variants(playlist: &str, master_url: &str) -> Vec<(String, String)> {
     let normalized = playlist.replace('\r', "");
     let lines: Vec<&str> = normalized.lines().map(|l| l.trim()).collect();
     let res_re = Regex::new(r"RESOLUTION=\d+x(\d+)").unwrap();
@@ -87,7 +106,7 @@ fn parse_m3u8_variants(playlist: &str, master_url: &str) -> Vec<(String, String)
         .collect()
 }
 
-fn select_quality(sources: &[StreamSource], preferred: &str) -> Option<StreamSource> {
+pub fn select_quality(sources: &[StreamSource], preferred: &str) -> Option<StreamSource> {
     if sources.is_empty() {
         return None;
     }
@@ -144,6 +163,7 @@ pub async fn resolve_stream(
                     sources: vec![],
                     selected: None,
                     cli_command,
+                    skip_intervals: None,
                 });
             }
             let slug_re = Regex::new(r#"\{id:"([^"]+)""#).unwrap();
@@ -157,6 +177,7 @@ pub async fn resolve_stream(
                         sources: vec![],
                         selected: None,
                         cli_command,
+                        skip_intervals: None,
                     });
                 }
             }
@@ -181,6 +202,7 @@ pub async fn resolve_stream(
             sources: vec![],
             selected: None,
             cli_command,
+            skip_intervals: None,
         });
     }
 
@@ -195,6 +217,7 @@ pub async fn resolve_stream(
                 sources: vec![],
                 selected: None,
                 cli_command,
+                skip_intervals: None,
             });
         }
     };
@@ -253,6 +276,7 @@ pub async fn resolve_stream(
                                         is_hls: true,
                                         audio_url: None,
                                         subtitle_url: subtitle_url.clone(),
+                                        subtitles: None,
                                     });
                                 }
                                 continue;
@@ -269,6 +293,7 @@ pub async fn resolve_stream(
                     is_hls,
                     audio_url: None,
                     subtitle_url: subtitle_url.clone(),
+                    subtitles: None,
                 });
             }
             if !sources.is_empty() {
@@ -289,5 +314,6 @@ pub async fn resolve_stream(
         sources,
         selected,
         cli_command,
+        skip_intervals: None,
     })
 }

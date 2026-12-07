@@ -98,7 +98,11 @@ set -euo pipefail
 cd "${INSTALL_DIR}"
 PORT="\${ANIGRUV_PORT:-3000}"
 if ! curl -fsS "http://localhost:\${PORT}/api/catalog?tab=trending" >/dev/null 2>&1; then
-  NODE_ENV=production PORT="\${PORT}" nohup node server.ts > "${INSTALL_DIR}/anigruv.log" 2>&1 &
+  if [[ -x "${INSTALL_DIR}/node_modules/.bin/tsx" ]]; then
+    NODE_ENV=production PORT="\${PORT}" nohup "${INSTALL_DIR}/node_modules/.bin/tsx" server.ts > "${INSTALL_DIR}/anigruv.log" 2>&1 &
+  else
+    NODE_ENV=production PORT="\${PORT}" nohup node server.ts > "${INSTALL_DIR}/anigruv.log" 2>&1 &
+  fi
   sleep 1
 fi
 if command -v xdg-open >/dev/null 2>&1; then

@@ -125,7 +125,11 @@ function Install-FromSource {
 cd /d "$AppDir"
 set NODE_ENV=production
 if "%ANIGRUV_PORT%"=="" set ANIGRUV_PORT=3000
-start "" /b cmd /c "node server.ts > anigruv.log 2>&1"
+if exist "node_modules\.bin\tsx.cmd" (
+  start "" /b cmd /c "node_modules\.bin\tsx.cmd server.ts > anigruv.log 2>&1"
+) else (
+  start "" /b cmd /c "node server.ts > anigruv.log 2>&1"
+)
 timeout /t 2 /nobreak >nul
 start "" "http://localhost:%ANIGRUV_PORT%"
 "@

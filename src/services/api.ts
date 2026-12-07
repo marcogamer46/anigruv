@@ -19,6 +19,15 @@ export function isTauriDesktop(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+let cachedTauriProxyBase: string | null = null;
+
+export async function getHlsProxyBaseUrl(): Promise<string> {
+  if (!isTauriDesktop()) return '/api/hls-proxy';
+  if (cachedTauriProxyBase) return cachedTauriProxyBase;
+  cachedTauriProxyBase = await tauriInvoke<string>('get_hls_proxy_url');
+  return cachedTauriProxyBase;
+}
+
 async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const win = window as unknown as { __TAURI_INTERNALS__: TauriInternals };
   return win.__TAURI_INTERNALS__.invoke<T>(cmd, args);
@@ -104,6 +113,9 @@ export async function fetchAniSkip(malId: number | null, episode: number): Promi
 }
 
 export async function fetchSchedule(query = ''): Promise<ScheduleItem[]> {
+  if (isTauriDesktop()) {
+    return tauriInvoke<ScheduleItem[]>('fetch_schedule', { query });
+  }
   const qs = query ? `?q=${encodeURIComponent(query)}` : '';
   const res = await fetch(`/api/schedule${qs}`);
   if (!res.ok) return [];

@@ -62,9 +62,14 @@ export default function App() {
 
   const [searchInput, setSearchInput] = useState('');
   const [activeQuery, setActiveQuery] = useState('');
+  const [catalogRetryNonce, setCatalogRetryNonce] = useState(0);
 
   const [selectedSeries, setSelectedSeries] = useState<AnimeItem | null>(null);
-  const [playingSession, setPlayingSession] = useState<{ anime: AnimeItem; episode: number } | null>(null);
+  const [playingSession, setPlayingSession] = useState<{
+    anime: AnimeItem;
+    episode: number;
+    initialTime?: number;
+  } | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
 
   // Sync Gruvbox Dark/Light class on <html>
@@ -125,7 +130,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeQuery, catalogTab]);
+  }, [activeQuery, catalogTab, catalogRetryNonce]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -140,7 +145,8 @@ export default function App() {
 
   const handlePlayEpisode = (anime: AnimeItem, episode: number) => {
     setSelectedSeries(null);
-    setPlayingSession({ anime, episode });
+    const saved = history.find((h) => h.anilistId === anime.id && h.episode === episode);
+    setPlayingSession({ anime, episode, initialTime: saved?.progressSeconds ?? 0 });
   };
 
   const handleSaveProgress = useCallback(
@@ -189,7 +195,11 @@ export default function App() {
       trailerUrl: null,
       trailerThumbnail: null,
     };
-    setPlayingSession({ anime: animeStub, episode: entry.episode });
+    setPlayingSession({
+      anime: animeStub,
+      episode: entry.episode,
+      initialTime: entry.progressSeconds,
+    });
   };
 
   const handleDeleteHistory = async (anilistId?: number) => {
@@ -223,10 +233,12 @@ export default function App() {
             }
             mode={settings.mode}
             quality={settings.quality}
+            playerBackend={settings.playerBackend}
+            initialTime={playingSession.initialTime ?? 0}
             autoSkipIntro={settings.autoSkipIntro}
             autoNextEpisode={settings.autoNextEpisode}
             mpvFlags={settings.mpvFlags}
-            onChangeEpisode={(ep) => setPlayingSession({ ...playingSession, episode: ep })}
+            onChangeEpisode={(ep) => setPlayingSession({ ...playingSession, episode: ep, initialTime: 0 })}
             onChangeMode={(m) => updateSettings({ mode: m })}
             onChangeQuality={(q) => updateSettings({ quality: q })}
             onSaveProgress={handleSaveProgress}
@@ -347,7 +359,7 @@ export default function App() {
                 <p className="text-sm text-[var(--gb-red)]">{catalogError}</p>
                 <button
                   type="button"
-                  onClick={() => setActiveQuery((q) => (q ? `${q}` : ''))}
+                  onClick={() => setCatalogRetryNonce((n) => n + 1)}
                   className="px-4 py-2 text-xs font-semibold rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7] cursor-pointer"
                 >
                   Retry

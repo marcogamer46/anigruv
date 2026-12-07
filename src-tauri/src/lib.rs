@@ -1,6 +1,6 @@
 pub mod core;
 
-use core::{anilist, aniskip, history, miruro, player};
+use core::{anilist, aniskip, history, miruro, player, proxy};
 
 #[tauri::command]
 async fn fetch_catalog(tab: String, page: Option<u32>) -> Result<Vec<anilist::AnimeItem>, String> {
@@ -37,6 +37,16 @@ async fn resolve_stream(
 #[tauri::command]
 async fn fetch_aniskip(mal_id: i64, episode: u32) -> Result<serde_json::Value, String> {
     aniskip::fetch_skip_times(mal_id, episode).await
+}
+
+#[tauri::command]
+async fn fetch_schedule(query: String) -> Result<Vec<anilist::ScheduleItem>, String> {
+    anilist::fetch_schedule(&query).await
+}
+
+#[tauri::command]
+async fn get_hls_proxy_url() -> Result<String, String> {
+    proxy::ensure_proxy_started().await
 }
 
 #[tauri::command]
@@ -105,6 +115,8 @@ pub fn run() {
             fetch_anime_detail,
             resolve_stream,
             fetch_aniskip,
+            fetch_schedule,
+            get_hls_proxy_url,
             launch_external_player,
             download_episode,
             get_watch_history,
