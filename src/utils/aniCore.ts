@@ -116,6 +116,20 @@ export function clampSeekTime(currentTime: number, deltaSeconds: number, duratio
   return Math.max(0, target);
 }
 
+export function cleanCueText(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\r/g, '')
+    .trim();
+}
+
 export function formatCountdownSeconds(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return 'Airing now';
   const days = Math.floor(seconds / 86400);

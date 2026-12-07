@@ -35,6 +35,7 @@ import {
 } from '../services/api';
 import {
   clampSeekTime,
+  cleanCueText,
   formatPlayerTime,
   getActiveSkipInterval,
   selectStreamQuality,
@@ -79,11 +80,14 @@ export function GruvboxPlayer({
 }: GruvboxPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const trackElRef = useRef<HTMLTrackElement>(null);
   const hlsRef = useRef<Hls | null>(null);
 
   const [resolution, setResolution] = useState<StreamResolution | null>(null);
   const [activeSource, setActiveSource] = useState<StreamSource | null>(null);
   const [selectedSubUrl, setSelectedSubUrl] = useState<string>('');
+  const [activeCues, setActiveCues] = useState<string[]>([]);
+  const [controlsVisible, setControlsVisible] = useState(true);
   const [useTrailerView, setUseTrailerView] = useState(false);
   const [loadingStream, setLoadingStream] = useState(true);
   const [streamError, setStreamError] = useState<string | null>(null);
@@ -102,6 +106,7 @@ export function GruvboxPlayer({
   const [seekCue, setSeekCue] = useState<{ side: 'left' | 'right'; seconds: number; key: number } | null>(null);
   const seekCueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedBucketRef = useRef<number>(-1);
   const restoredInitialRef = useRef<boolean>(false);
   const autoSkippedKeysRef = useRef<Set<string>>(new Set());
@@ -128,6 +133,8 @@ export function GruvboxPlayer({
     setStreamError(null);
     setUseTrailerView(false);
     setDesktopFeedback(null);
+    setActiveCues([]);
+    setControlsVisible(true);
     setCurrentTime(initialTime);
     lastSavedBucketRef.current = -1;
     restoredInitialRef.current = false;
@@ -309,10 +316,30 @@ export function GruvboxPlayer({
     }, 750);
   }, []);
 
+  const showControlsTemporarily = useCallback(() => {
+    setControlsVisible(true);
+    if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
+    if (isPlaying) {
+      hideControlsTimerRef.current = setTimeout(() => {
+        setControlsVisible(false);
+      }, 2400);
+    }
+  }, [isPlaying]);
+
+  useEffect(() => {
+    if (!isPlaying) {
+      setControlsVisible(true);
+      if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
+    } else {
+      showControlsTemporarily();
+    }
+  }, [isPlaying, showControlsTemporarily]);
+
   useEffect(() => {
     return () => {
       if (seekCueTimerRef.current) clearTimeout(seekCueTimerRef.current);
       if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+      if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
     };
   }, []);
 
@@ -432,14 +459,45 @@ export function GruvboxPlayer({
     }).toString()}`;
   }, [selectedSubUrl, activeSource?.referer, activeSource?.origin, hlsProxyBase]);
 
-  // Ensure dynamic WebVTT track switches visibility immediately in Chromium & WebKit
+  // Sync WebVTT track into custom shadow-only overlay (suppresses native browser black box)
+  const syncActiveCues = useCallback(() => {
+    const track = trackElRef.current?.track || videoRef.current?.textTracks?.[0];
+    if (!track || !proxiedSubtitleUrl) {
+      setActiveCues([]);
+      return;
+    }
+    if (track.mode !== 'hidden') {
+      track.mode = 'hidden';
+    }
+    const list = track.activeCues;
+    if (!list || list.length === 0) {
+      setActiveCues([]);
+      return;
+    }
+    const lines: string[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const cue = list[i] as VTTCue;
+      const cleaned = cleanCueText(cue.text || '');
+      if (cleaned) lines.push(cleaned);
+    }
+    setActiveCues(lines);
+  }, [proxiedSubtitleUrl]);
+
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !video.textTracks) return;
-    for (let i = 0; i < video.textTracks.length; i++) {
-      video.textTracks[i].mode = proxiedSubtitleUrl && i === 0 ? 'showing' : 'disabled';
+    const track = trackElRef.current?.track || video?.textTracks?.[0];
+    if (!track || !proxiedSubtitleUrl) {
+      setActiveCues([]);
+      return;
     }
-  }, [proxiedSubtitleUrl, activeSource]);
+    track.mode = 'hidden';
+    const onCueChange = () => syncActiveCues();
+    track.addEventListener('cuechange', onCueChange);
+    syncActiveCues();
+    return () => {
+      track.removeEventListener('cuechange', onCueChange);
+    };
+  }, [proxiedSubtitleUrl, activeSource, syncActiveCues]);
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const availableSubtitles = activeSource?.subtitles || [];
@@ -500,6 +558,13 @@ export function GruvboxPlayer({
         <div className="lg:col-span-9 space-y-4">
           <div
             ref={containerRef}
+            onMouseMove={showControlsTemporarily}
+            onMouseLeave={() => {
+              if (isPlaying) {
+                if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
+                hideControlsTimerRef.current = setTimeout(() => setControlsVisible(false), 350);
+              }
+            }}
             className="relative w-full aspect-video rounded-xl overflow-hidden border border-[var(--gb-border)] bg-[#1d2021] text-[#ebdbb2]"
           >
             {useTrailerView && anime.trailerUrl ? (
@@ -517,9 +582,13 @@ export function GruvboxPlayer({
                   crossOrigin="anonymous"
                   className="w-full h-full object-contain bg-black"
                   playsInline
-                  onClick={handleVideoSurfaceClick}
+                  onClick={(e) => {
+                    showControlsTemporarily();
+                    handleVideoSurfaceClick(e);
+                  }}
                   onPlay={() => setIsPlaying(true)}
                   onPause={() => setIsPlaying(false)}
+                  onSeeked={syncActiveCues}
                   onLoadedMetadata={(e) => {
                     const v = e.currentTarget;
                     const mediaDuration = v.duration || 0;
@@ -550,15 +619,37 @@ export function GruvboxPlayer({
                 >
                   {proxiedSubtitleUrl && (
                     <track
+                      ref={trackElRef}
                       key={proxiedSubtitleUrl}
                       kind="subtitles"
                       src={proxiedSubtitleUrl}
                       srcLang="en"
                       label="Subtitles"
                       default
+                      onLoad={syncActiveCues}
                     />
                   )}
                 </video>
+
+                {/* Shadow-Only Subtitle Overlay (moves smoothly with seek bar) */}
+                {activeCues.length > 0 && (
+                  <div
+                    data-testid="subtitle-overlay"
+                    aria-live="off"
+                    className={`pointer-events-none absolute inset-x-6 sm:inset-x-12 z-10 flex flex-col items-center text-center transition-all duration-200 ${
+                      controlsVisible ? 'bottom-24 sm:bottom-28' : 'bottom-8 sm:bottom-10'
+                    }`}
+                  >
+                    {activeCues.map((line, idx) => (
+                      <p
+                        key={`${idx}-${line.slice(0, 16)}`}
+                        className="bg-transparent text-[#fbf1c7] font-sans font-semibold text-base sm:text-xl md:text-2xl leading-snug whitespace-pre-line max-w-3xl [text-shadow:0_2px_6px_rgba(0,0,0,0.98),0_1px_2px_rgba(0,0,0,1),1px_1px_0_rgba(0,0,0,0.95),-1px_-1px_0_rgba(0,0,0,0.95),1px_-1px_0_rgba(0,0,0,0.95),-1px_1px_0_rgba(0,0,0,0.95)]"
+                      >
+                        {line}
+                      </p>
+                    ))}
+                  </div>
+                )}
 
                 {/* YouTube-style +/-10s Seek Feedback Indicator */}
                 {seekCue && (
@@ -585,7 +676,9 @@ export function GruvboxPlayer({
                   <button
                     type="button"
                     onClick={handleSkipInterval}
-                    className="absolute right-5 bottom-20 z-20 inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-[#d65d0e] text-[#fbf1c7] hover:bg-[#fe8019] shadow-lg transition-colors cursor-pointer"
+                    className={`absolute right-5 z-20 inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-[#d65d0e] text-[#fbf1c7] hover:bg-[#fe8019] shadow-lg transition-all duration-200 cursor-pointer ${
+                      controlsVisible ? 'bottom-20' : 'bottom-5'
+                    }`}
                   >
                     <FastForward className="w-4 h-4" aria-hidden="true" />
                     <span>{activeSkip.skipType === 'ed' ? 'Skip Outro' : 'Skip Intro'} (S)</span>
@@ -593,7 +686,13 @@ export function GruvboxPlayer({
                 )}
 
                 {/* Custom Gruvbox Player Control Bar */}
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#1d2021] via-[#1d2021]/90 to-transparent px-4 pt-8 pb-3 space-y-2">
+                <div
+                  data-testid="player-controls-bar"
+                  data-visible={controlsVisible ? 'true' : 'false'}
+                  className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#1d2021] via-[#1d2021]/90 to-transparent px-4 pt-8 pb-3 space-y-2 transition-all duration-200 ${
+                    controlsVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2 pointer-events-none'
+                  }`}
+                >
                   {/* Seek Bar with AniSkip Segments */}
                   <div className="relative flex items-center h-4">
                     <div className="relative w-full h-1.5 rounded-full bg-[#504945] overflow-hidden">

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildSearchCandidates,
   clampSeekTime,
+  cleanCueText,
   formatCountdownSeconds,
   formatPlayerTime,
   getActiveSkipInterval,
@@ -100,4 +101,10 @@ test('clampSeekTime skips forward/back 10s and clamps within media bounds', () =
   assert.equal(clampSeekTime(4, -10, 1440), 0);
   assert.equal(clampSeekTime(1435, 10, 1440), 1440);
   assert.equal(clampSeekTime(12, 10, 0), 22);
+});
+
+test('cleanCueText strips VTT formatting tags and decodes entities', () => {
+  assert.equal(cleanCueText('<b>Beyond Journey&#39;s End</b>'), "Beyond Journey's End");
+  assert.equal(cleanCueText('<i>Line 1</i>\n<c.yellow>Line 2 &amp; More</c>'), 'Line 1\nLine 2 & More');
+  assert.equal(cleanCueText(''), '');
 });
