@@ -20,11 +20,17 @@ async fn fetch_anime_detail(id: i64) -> Result<anilist::AnimeDetail, String> {
 #[tauri::command]
 async fn resolve_stream(
     title: String,
+    romaji: Option<String>,
     episode: String,
     mode: String,
     quality: String,
     miruro_id: Option<String>,
 ) -> Result<miruro::StreamResolution, String> {
+    if let Ok(Some(res)) =
+        core::gogo::resolve_gogo_stream(&title, romaji.as_deref(), &episode, &mode, &quality).await
+    {
+        return Ok(res);
+    }
     miruro::resolve_stream(&title, &episode, &mode, &quality, miruro_id.as_deref()).await
 }
 

@@ -1,9 +1,9 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,9 +13,15 @@ const HISTORY_FILE = path.resolve(__dirname, '.anigruv-history.json');
 const ANILIST_ENDPOINT = 'https://graphql.anilist.co';
 const ANISKIP_ENDPOINT = 'https://api.aniskip.com/v2/skip-times';
 const ANIMESCHEDULE_ENDPOINT = 'https://animeschedule.net/api/v3/anime';
-const MIRURO_BASE = 'https://miruro.cx';
+const GOGO_BASE = 'https://gogoanimes.fi';
+const MEGAPLAY_BASE = 'https://megaplay.buzz';
+const SOURCE_ENC_KEY = 'i?LMTAx0Q6,:}50U';
+const SOURCE_ENC_IV = "W0;27ToaUpl_P%'c";
+const CDN_TOKEN_SECRET = 'MpCdnT0k3n!9f2K#xQ7vL5mR8wN1pY4s';
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+const slugCache = new Map<string, string>();
 
 interface AniListMedia {
   id: number;
@@ -123,26 +129,216 @@ function resolvePlaylistUrl(entry: string, masterUrl: string): string {
   }
 }
 
-async function tryMiruroResolve(miruroSlug: string, episode: string, mode: string) {
-  const url = `${MIRURO_BASE}/watch/${encodeURIComponent(miruroSlug)}/x?ep=${encodeURIComponent(episode)}`;
-  const res = await fetch(url, {
-    headers: { 'User-Agent': USER_AGENT, Accept: 'text/html' },
-    signal: AbortSignal.timeout(8000),
+function b64UrlEncode(buf: Buffer | string): string {
+  return Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function decryptMegaPlayEnc(enc: string): string {
+  const key = Buffer.alloc(32);
+  Buffer.from(SOURCE_ENC_KEY, 'utf8').copy(key);
+  const iv = Buffer.alloc(16);
+  Buffer.from(SOURCE_ENC_IV, 'utf8').copy(iv);
+  const b64 = enc.replace(/-/g, '+').replace(/_/g, '/');
+  const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
+  const dec = Buffer.concat([decipher.update(Buffer.from(b64, 'base64')), decipher.final()]);
+  const parsed = JSON.parse(dec.toString('utf8')) as { file?: string };
+  if (!parsed.file) throw new Error('Missing file in decrypted payload');
+  return parsed.file;
+}
+
+function signMegaPlayUrl(fileUrl: string, mode: string): string {
+  const audioType = mode === 'dub' ? 'dub' : 'sub';
+  let signed = fileUrl;
+  if (/\/master\.m3u8(?:\?|$)/i.test(signed) && !/[?&]t=/.test(signed)) {
+    signed += (signed.includes('?') ? '&' : '?') + `t=${audioType}`;
+  }
+  const pathMatch = signed.match(/\/([a-f0-9]{32})\/([a-f0-9]{32})\//i);
+  if (pathMatch && !/[?&]token=/.test(signed)) {
+    const pathKey = `${pathMatch[1].toLowerCase()}/${pathMatch[2].toLowerCase()}`;
+    const exp = Math.floor(Date.now() / 1000) + 90;
+    const msg = `${exp}|${pathKey}`;
+    const sig = crypto.createHmac('sha256', CDN_TOKEN_SECRET).update(msg).digest();
+    const token = `${b64UrlEncode(msg)}.${b64UrlEncode(sig)}`;
+    signed += (signed.includes('?') ? '&' : '?') + `token=${encodeURIComponent(token)}`;
+  }
+  return signed;
+}
+
+function buildSearchQueries(displayTitle: string, romajiTitle?: string): string[] {
+  const list: string[] = [];
+  const push = (val?: string) => {
+    if (!val) return;
+    const cleaned = val
+      .replace(/[’'`]/g, '')
+      .replace(/[:\-–—/!?.,()]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length >= 2 && !list.includes(cleaned)) list.push(cleaned);
+  };
+  push(displayTitle);
+  if (displayTitle.includes(':')) push(displayTitle.split(':')[0]);
+  const words = displayTitle
+    .replace(/[’'`]/g, '')
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .trim()
+    .split(/\s+/);
+  if (words.length > 2) push(words.slice(0, 2).join(' '));
+  if (words.length > 1) push(words[0]);
+  if (romajiTitle && romajiTitle !== displayTitle) push(romajiTitle);
+  return list;
+}
+
+function pickBestSlug(
+  candidates: Array<{ slug: string; title: string }>,
+  targetTitle: string,
+  mode: string
+) {
+  if (candidates.length === 0) return null;
+  const normalizeTokens = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[’'`]/g, '')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 0 && w !== 'dub' && w !== 'sub');
+
+  const targetTokens = normalizeTokens(targetTitle);
+  const targetHasSeason = /\b(season|part|2nd|3rd|4th|ii|iii)\b/i.test(targetTitle);
+  const wantDub = mode === 'dub';
+
+  let best: { slug: string; title: string } | null = null;
+  let bestScore = -Infinity;
+
+  for (const cand of candidates) {
+    const isDubSlug = cand.slug.endsWith('-dub') || /\(dub\)/i.test(cand.title);
+    if (wantDub !== isDubSlug) continue;
+    const candTokens = normalizeTokens(cand.title);
+    const overlap = targetTokens.filter((t) => candTokens.includes(t)).length;
+    const extraPenalty = Math.abs(candTokens.length - targetTokens.length) * 0.4;
+    const isMini =
+      /\b(mini|special|ova|recap)\b/i.test(cand.title) && !/\b(mini|special|ova|recap)\b/i.test(targetTitle);
+    const candHasSeason = /\b(season|part|2nd|3rd|4th)\b/i.test(cand.title);
+    const seasonMismatch = !targetHasSeason && candHasSeason ? 3 : 0;
+
+    const score = overlap * 2 - extraPenalty - (isMini ? 5 : 0) - seasonMismatch;
+    if (score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+  return best ?? candidates.find((c) => (wantDub ? c.slug.endsWith('-dub') : !c.slug.endsWith('-dub'))) ?? candidates[0];
+}
+
+async function resolveGogoMegaPlay(title: string, romaji: string, ep: string, mode: string) {
+  const cacheKey = `${title.toLowerCase()}::${mode}`;
+  let slug = slugCache.get(cacheKey);
+
+  if (!slug) {
+    const queries = buildSearchQueries(title, romaji);
+    const seen = new Set<string>();
+    const allCandidates: Array<{ slug: string; title: string }> = [];
+
+    for (const q of queries) {
+      const searchRes = await fetch(`${GOGO_BASE}/search.html?keyword=${encodeURIComponent(q)}`, {
+        headers: { 'User-Agent': USER_AGENT },
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!searchRes.ok) continue;
+      const html = await searchRes.text();
+      for (const m of html.matchAll(/href="\/category\/([^"]+)"[^>]*title="([^"]+)"/g)) {
+        if (!seen.has(m[1])) {
+          seen.add(m[1]);
+          allCandidates.push({ slug: m[1], title: m[2] });
+        }
+      }
+      if (allCandidates.length > 0) break;
+    }
+
+    const picked = pickBestSlug(allCandidates, title, mode);
+    if (!picked) {
+      return null;
+    }
+    slug = picked.slug;
+    slugCache.set(cacheKey, slug);
+  }
+
+  const epUrl = `${GOGO_BASE}/${slug}-episode-${encodeURIComponent(ep)}`;
+  const epRes = await fetch(epUrl, {
+    headers: { 'User-Agent': USER_AGENT },
+    signal: AbortSignal.timeout(7000),
   });
-  const html = await res.text();
-  if (html.includes('<title>Just a moment') || res.status === 403) {
-    return { cloudflareBlocked: true as const, sources: [] };
+  if (!epRes.ok) return null;
+  const epHtml = await epRes.text();
+
+  const vidMatch = epHtml.match(/(?:data-video|iframe[^>]+src)="(https?:[^"]+)"/);
+  if (!vidMatch?.[1]) return null;
+
+  const epIdMatch = vidMatch[1].match(/[?&]ep=(\d+)/);
+  if (!epIdMatch?.[1]) return null;
+
+  const mpEmbedUrl = `${MEGAPLAY_BASE}/stream/s-2/${epIdMatch[1]}/${mode === 'dub' ? 'dub' : 'sub'}?autostart=true`;
+  const mpRes = await fetch(mpEmbedUrl, {
+    headers: { 'User-Agent': USER_AGENT, Referer: 'https://gogoanime.me.uk/' },
+    signal: AbortSignal.timeout(7000),
+  });
+  if (!mpRes.ok) return null;
+  const mpHtml = await mpRes.text();
+
+  const dataIdMatch = mpHtml.match(/data-id="(\d+)"/);
+  if (!dataIdMatch?.[1]) return null;
+
+  const srcRes = await fetch(`${MEGAPLAY_BASE}/stream/getSources?id=${dataIdMatch[1]}`, {
+    headers: {
+      'User-Agent': USER_AGENT,
+      Referer: mpEmbedUrl,
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+    signal: AbortSignal.timeout(7000),
+  });
+  if (!srcRes.ok) return null;
+
+  const srcJson = (await srcRes.json()) as {
+    enc?: string;
+    sources?: Array<{ file?: string }>;
+    tracks?: Array<{ file: string; label?: string; kind?: string; default?: boolean }>;
+    intro?: { start: number; end: number };
+    outro?: { start: number; end: number };
+  };
+
+  let masterFile = srcJson.sources?.[0]?.file || '';
+  if (!masterFile && srcJson.enc) {
+    masterFile = decryptMegaPlayEnc(srcJson.enc);
   }
-  if (!res.ok) {
-    return { cloudflareBlocked: false as const, sources: [] };
+  if (!masterFile) return null;
+
+  const signedMaster = signMegaPlayUrl(masterFile, mode);
+  const subtitles = (srcJson.tracks || [])
+    .filter((t) => t.kind === 'captions' && t.file)
+    .map((t) => ({
+      label: t.label || 'Subtitles',
+      url: t.file,
+      isDefault: Boolean(t.default),
+    }));
+  const defaultSub = subtitles.find((s) => s.isDefault) || subtitles.find((s) => /english/i.test(s.label)) || subtitles[0];
+
+  const skipIntervals = [];
+  if (srcJson.intro && srcJson.intro.end > srcJson.intro.start) {
+    skipIntervals.push({
+      skipType: 'op' as const,
+      startTime: srcJson.intro.start,
+      endTime: srcJson.intro.end,
+      episodeLength: srcJson.outro?.end || 1440,
+    });
+  }
+  if (srcJson.outro && srcJson.outro.end > srcJson.outro.start) {
+    skipIntervals.push({
+      skipType: 'ed' as const,
+      startTime: srcJson.outro.start,
+      endTime: srcJson.outro.end,
+      episodeLength: srcJson.outro.end,
+    });
   }
 
-  const trackMatch = html.match(/tracks:\[(.*?)\],config:/s);
-  if (!trackMatch) {
-    return { cloudflareBlocked: false as const, sources: [] };
-  }
-
-  const wanted = mode === 'dub' ? ['dub'] : ['ssub', 'sub'];
   const sources: Array<{
     quality: string;
     server: string;
@@ -151,68 +347,65 @@ async function tryMiruroResolve(miruroSlug: string, episode: string, mode: strin
     origin: string;
     isHls: boolean;
     subtitleUrl?: string;
+    subtitles?: Array<{ label: string; url: string; isDefault?: boolean }>;
   }> = [];
 
-  for (const kind of wanted) {
-    const kindIdx = trackMatch[1].indexOf(`{track:"${kind}"`);
-    if (kindIdx === -1) continue;
-    const slice = trackMatch[1].slice(kindIdx, kindIdx + 6000);
-    const urlMatches = [...slice.matchAll(/url:"(https?:[^"]+)"/g)];
-    const refMatch = slice.match(/Referer:"([^"]+)"/);
-    const origMatch = slice.match(/Origin:"([^"]+)"/);
-    const subMatch = slice.match(/file:"(https?:[^"]+\.vtt[^"]*)"/);
-    const referer = refMatch?.[1] || MIRURO_BASE;
-    const origin = origMatch?.[1] || MIRURO_BASE;
-
-    for (const m of urlMatches) {
-      const streamUrl = m[1];
-      const isHls = streamUrl.includes('.m3u8');
-      if (isHls) {
-        try {
-          const m3u8Res = await fetch(streamUrl, {
-            headers: { 'User-Agent': USER_AGENT, Referer: referer, Origin: origin },
-            signal: AbortSignal.timeout(6000),
-          });
-          if (m3u8Res.ok) {
-            const text = await m3u8Res.text();
-            const lines = text.replace(/\r/g, '').split('\n');
-            let added = false;
-            for (let i = 0; i < lines.length; i++) {
-              if (lines[i].startsWith('#EXT-X-STREAM-INF:') && lines[i + 1] && !lines[i + 1].startsWith('#')) {
-                const resM = lines[i].match(/RESOLUTION=\d+x(\d+)/);
-                const quality = resM ? `${resM[1]}p` : 'auto';
-                sources.push({
-                  quality,
-                  server: 'miruro',
-                  url: resolvePlaylistUrl(lines[i + 1], streamUrl),
-                  referer,
-                  origin,
-                  isHls: true,
-                  subtitleUrl: subMatch?.[1],
-                });
-                added = true;
-              }
-            }
-            if (added) continue;
+  // Parse master playlist for quality options (1080p, 720p, etc.)
+  try {
+    const m3u8Res = await fetch(signedMaster, {
+      headers: { 'User-Agent': USER_AGENT, Referer: `${MEGAPLAY_BASE}/`, Origin: MEGAPLAY_BASE },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (m3u8Res.ok) {
+      const m3u8Text = await m3u8Res.text();
+      const masterUrlObj = new URL(signedMaster);
+      const tokenSearch = masterUrlObj.search;
+      const lines = m3u8Text.replace(/\r/g, '').split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].startsWith('#EXT-X-STREAM-INF:') && lines[i + 1] && !lines[i + 1].startsWith('#')) {
+          const resM = lines[i].match(/RESOLUTION=\d+x(\d+)/);
+          const quality = resM ? `${resM[1]}p` : 'auto';
+          let variantUrl = resolvePlaylistUrl(lines[i + 1], signedMaster);
+          if (tokenSearch && !variantUrl.includes('token=')) {
+            variantUrl += (variantUrl.includes('?') ? '&' : '?') + tokenSearch.replace(/^\?/, '');
           }
-        } catch {
-          // fallback to master url
+          sources.push({
+            quality,
+            server: 'megaplay',
+            url: variantUrl,
+            referer: `${MEGAPLAY_BASE}/`,
+            origin: MEGAPLAY_BASE,
+            isHls: true,
+            subtitleUrl: defaultSub?.url,
+            subtitles,
+          });
         }
       }
-      sources.push({
-        quality: 'auto',
-        server: 'miruro',
-        url: streamUrl,
-        referer,
-        origin,
-        isHls,
-        subtitleUrl: subMatch?.[1],
-      });
     }
-    if (sources.length > 0) break;
+  } catch {
+    // fallback to master URL below
   }
 
-  return { cloudflareBlocked: false as const, sources };
+  if (sources.length === 0) {
+    sources.push({
+      quality: 'auto',
+      server: 'megaplay',
+      url: signedMaster,
+      referer: `${MEGAPLAY_BASE}/`,
+      origin: MEGAPLAY_BASE,
+      isHls: true,
+      subtitleUrl: defaultSub?.url,
+      subtitles,
+    });
+  } else {
+    sources.sort((a, b) => {
+      const na = Number.parseInt(a.quality, 10) || 0;
+      const nb = Number.parseInt(b.quality, 10) || 0;
+      return nb - na;
+    });
+  }
+
+  return { sources, skipIntervals };
 }
 
 async function startServer() {
@@ -313,84 +506,35 @@ async function startServer() {
 
   app.get('/api/stream', async (req, res) => {
     const title = String(req.query.title || 'Anime');
+    const romaji = String(req.query.romaji || '');
     const ep = String(req.query.ep || '1');
     const mode = String(req.query.mode || 'sub');
     const quality = String(req.query.quality || 'best');
-    const miruroSlug = String(req.query.miruroId || '');
 
-    const modeFlag = mode === 'dub' ? ' --dub' : '';
-    const qFlag = quality !== 'best' ? ` -q ${quality}` : '';
-    const cliCommand = `ani-cli${modeFlag}${qFlag} -e ${ep} "${title.replace(/"/g, '\\"')}"`;
-
-    if (miruroSlug) {
-      try {
-        const result = await tryMiruroResolve(miruroSlug, ep, mode);
-        if (result.sources.length > 0) {
-          return res.json({
-            ok: true,
-            sources: result.sources,
-            selected: result.sources[0],
-            cliCommand,
-          });
-        }
-        if (result.cloudflareBlocked) {
-          return res.json({
-            ok: false,
-            cloudflareBlocked: true,
-            message:
-              'Upstream Miruro stream endpoint challenged this server IP via Cloudflare. Use the native Windows/Linux Rust desktop app, paste a direct HLS/MP4 URL below, or preview the official trailer.',
-            sources: [],
-            selected: null,
-            cliCommand,
-          });
-        }
-      } catch {
-        // fall through to structured response
-      }
-    }
-
-    // Attempt quick Miruro search by title if no slug was provided
     try {
-      const searchRes = await fetch(`${MIRURO_BASE}/search?q=${encodeURIComponent(title)}`, {
-        headers: { 'User-Agent': USER_AGENT },
-        signal: AbortSignal.timeout(5000),
-      });
-      const searchHtml = await searchRes.text();
-      if (searchHtml.includes('<title>Just a moment') || searchRes.status === 403) {
+      const resolved = await resolveGogoMegaPlay(title, romaji, ep, mode);
+      if (resolved && resolved.sources.length > 0) {
+        const selected =
+          quality !== 'best'
+            ? resolved.sources.find((s) => s.quality.toLowerCase() === quality.toLowerCase()) || resolved.sources[0]
+            : resolved.sources[0];
+
         return res.json({
-          ok: false,
-          cloudflareBlocked: true,
-          message:
-            'Miruro requires residential TLS/Cloudflare clearance from your local machine. Run the Rust desktop build (.exe / Linux) or launch via mpv/ani-cli, or load a direct stream URL or official trailer in the built-in player.',
-          sources: [],
-          selected: null,
-          cliCommand,
+          ok: true,
+          sources: resolved.sources,
+          selected,
+          skipIntervals: resolved.skipIntervals,
         });
       }
-      const slugMatch = searchHtml.match(/\{id:"([^"]+)"/);
-      if (slugMatch?.[1]) {
-        const result = await tryMiruroResolve(slugMatch[1], ep, mode);
-        if (result.sources.length > 0) {
-          return res.json({
-            ok: true,
-            sources: result.sources,
-            selected: result.sources[0],
-            cliCommand,
-          });
-        }
-      }
     } catch {
-      // handled below
+      // fall through
     }
 
-    res.json({
+    return res.json({
       ok: false,
-      cloudflareBlocked: false,
-      message:
-        'No direct stream link could be extracted from this cloud session. You can preview the official trailer, paste any .m3u8/.mp4 URL, or launch in mpv with the Rust desktop core.',
+      message: 'This episode stream was not found on the provider. Try switching Sub/Dub or another episode.',
       sources: [],
       selected: null,
-      cliCommand,
     });
   });
 
@@ -404,23 +548,54 @@ async function startServer() {
 
     try {
       const headers: Record<string, string> = { 'User-Agent': USER_AGENT };
-      if (referer) headers.Referer = referer;
-      if (origin) headers.Origin = origin;
+      if (referer) {
+        headers.Referer = referer;
+      } else if (target.includes('.vtt')) {
+        headers.Referer = `${MEGAPLAY_BASE}/`;
+      }
+      if (origin) {
+        headers.Origin = origin;
+      } else if (target.includes('.vtt')) {
+        headers.Origin = MEGAPLAY_BASE;
+      }
 
       const upstream = await fetch(target, { headers, signal: AbortSignal.timeout(15000) });
-      const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      let contentType = upstream.headers.get('content-type') || 'application/octet-stream';
       res.status(upstream.status);
-      res.setHeader('Content-Type', contentType);
       res.setHeader('Access-Control-Allow-Origin', '*');
 
+      if (target.includes('.vtt')) {
+        res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+        const vttText = await upstream.text();
+        return res.send(vttText);
+      }
+
       if (target.includes('.m3u8') || contentType.includes('mpegurl')) {
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         const text = await upstream.text();
+        const targetObj = new URL(target);
+        const tokenParams = targetObj.search ? targetObj.search.replace(/^\?/, '') : '';
         const rewritten = text
           .split('\n')
           .map((line) => {
             const trimmed = line.trim();
-            if (!trimmed || trimmed.startsWith('#')) return line;
-            const abs = resolvePlaylistUrl(trimmed, target);
+            if (!trimmed) return line;
+            if (trimmed.startsWith('#')) {
+              return line.replace(/URI="([^"]+)"/g, (_m, uri) => {
+                let abs = resolvePlaylistUrl(uri, target);
+                if (tokenParams && !abs.includes('token=') && abs.includes('.m3u8')) {
+                  abs += (abs.includes('?') ? '&' : '?') + tokenParams;
+                }
+                const params = new URLSearchParams({ url: abs });
+                if (referer) params.set('referer', referer);
+                if (origin) params.set('origin', origin);
+                return `URI="/api/hls-proxy?${params.toString()}"`;
+              });
+            }
+            let abs = resolvePlaylistUrl(trimmed, target);
+            if (tokenParams && !abs.includes('token=') && abs.includes('.m3u8')) {
+              abs += (abs.includes('?') ? '&' : '?') + tokenParams;
+            }
             const params = new URLSearchParams({ url: abs });
             if (referer) params.set('referer', referer);
             if (origin) params.set('origin', origin);
@@ -430,6 +605,10 @@ async function startServer() {
         return res.send(rewritten);
       }
 
+      if (target.includes('seg-') || contentType.startsWith('text/plain')) {
+        contentType = 'video/mp2t';
+      }
+      res.setHeader('Content-Type', contentType);
       const buf = Buffer.from(await upstream.arrayBuffer());
       return res.send(buf);
     } catch (err) {
@@ -475,7 +654,6 @@ async function startServer() {
           subTime?: string;
           dubTime?: string;
           episodeNumber?: number;
-          delayedText?: string;
         }>;
       };
       const items = (data.anime || []).slice(0, 24).map((a) => ({
@@ -522,6 +700,7 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -530,7 +709,7 @@ async function startServer() {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

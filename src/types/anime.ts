@@ -39,6 +39,12 @@ export interface AnimeItem {
   trailerThumbnail: string | null;
 }
 
+export interface SubtitleTrack {
+  label: string;
+  url: string;
+  isDefault?: boolean;
+}
+
 export interface StreamSource {
   quality: string;
   server: string;
@@ -48,15 +54,15 @@ export interface StreamSource {
   isHls: boolean;
   audioUrl?: string;
   subtitleUrl?: string;
+  subtitles?: SubtitleTrack[];
 }
 
 export interface StreamResolution {
   ok: boolean;
-  cloudflareBlocked?: boolean;
   message?: string;
   sources: StreamSource[];
   selected: StreamSource | null;
-  cliCommand: string;
+  skipIntervals?: SkipInterval[];
 }
 
 export interface SkipInterval {

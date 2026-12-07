@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Play, Tv, X } from 'lucide-react';
+import { Play, X } from 'lucide-react';
 import type { AnimeItem, AudioMode, QualityPref } from '../types/anime';
 import { fetchAnimeDetail } from '../services/api';
-import { buildMpvCommand, formatCountdownSeconds } from '../utils/aniCore';
+import { formatCountdownSeconds } from '../utils/aniCore';
 import { AnimeCover } from './AnimeCover';
 
 interface SeriesModalProps {
@@ -36,7 +36,6 @@ export function SeriesModal({
     return Array.from({ length: Math.min(count, 200) }, (_, i) => i + 1);
   });
   const [loadingEpisodes, setLoadingEpisodes] = useState(true);
-  const [copiedCmd, setCopiedCmd] = useState(false);
 
   const selectedDefaultEp = lastWatchedEpisode ?? episodes[0] ?? 1;
 
@@ -70,23 +69,6 @@ export function SeriesModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
-
-  const cliPreview = buildMpvCommand({
-    title: detail.displayTitle,
-    episode: selectedDefaultEp,
-    mode,
-    quality,
-  });
-
-  const handleCopyCli = async () => {
-    try {
-      await navigator.clipboard.writeText(cliPreview);
-      setCopiedCmd(true);
-      setTimeout(() => setCopiedCmd(false), 1800);
-    } catch {
-      // clipboard blocked
-    }
-  };
 
   return (
     <div
@@ -212,23 +194,6 @@ export function SeriesModal({
           <p className="mt-6 text-sm leading-relaxed text-[var(--gb-fg2)] max-w-3xl whitespace-pre-line">
             {detail.description}
           </p>
-
-          {/* CLI parity snippet */}
-          <div className="mt-5 flex items-center justify-between gap-4 px-4 py-2.5 rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0-h)]">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Tv className="w-4 h-4 text-[var(--gb-aqua)] shrink-0" aria-hidden="true" />
-              <code className="text-xs font-mono text-[var(--gb-fg2)] truncate">{cliPreview}</code>
-            </div>
-            <button
-              type="button"
-              onClick={handleCopyCli}
-              aria-label="Copy ani-cli command"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg1)] hover:bg-[var(--gb-bg2)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {copiedCmd ? <Check className="w-3.5 h-3.5 text-[var(--gb-green)]" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedCmd ? 'Copied' : 'Copy CLI'}</span>
-            </button>
-          </div>
 
           {/* Episodes Grid */}
           <div className="mt-7">

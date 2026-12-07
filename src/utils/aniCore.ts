@@ -1,9 +1,5 @@
-import type { AudioMode, PlayerBackend, QualityPref, SkipInterval, StreamSource } from '../types/anime';
+import type { AudioMode, QualityPref, SkipInterval, StreamSource } from '../types/anime';
 
-/**
- * Resolves a possibly relative or protocol-relative URL against a base HLS playlist URL,
- * matching ani-cli's `miruro_m3u8` normalization behavior.
- */
 export function resolvePlaylistUrl(entry: string, masterUrl: string): string {
   const trimmed = entry.trim();
   if (!trimmed) return trimmed;
@@ -31,9 +27,6 @@ export interface ParsedM3u8 {
   audioUrl: string;
 }
 
-/**
- * Parses an HLS master playlist (#EXTM3U) into sorted quality variants and optional separate audio URI.
- */
 export function parseM3u8Playlist(playlistText: string, masterUrl: string): ParsedM3u8 {
   const normalized = playlistText.replace(/\r/g, '');
   if (!normalized.includes('#EXTM3U')) {
@@ -80,9 +73,6 @@ export function parseM3u8Playlist(playlistText: string, masterUrl: string): Pars
   return { variants, audioUrl };
 }
 
-/**
- * Selects the best matching stream source given a user quality preference ('best', '1080p', '720p', etc.).
- */
 export function selectStreamQuality(sources: StreamSource[], preferred: QualityPref): StreamSource | null {
   if (sources.length === 0) return null;
 
@@ -127,44 +117,12 @@ export function formatCountdownSeconds(seconds: number): string {
   return `${Math.max(1, mins)}m`;
 }
 
-export function buildMpvCommand(opts: {
-  title: string;
-  episode: number;
-  source?: StreamSource | null;
-  player?: PlayerBackend;
-  mode?: AudioMode;
-  quality?: QualityPref;
-  extraFlags?: string;
-}): string {
-  const safeTitle = `${opts.title} Episode ${opts.episode}`.replace(/"/g, '\\"');
-  if (!opts.source) {
-    const modeFlag = opts.mode === 'dub' ? ' --dub' : '';
-    const qFlag = opts.quality && opts.quality !== 'best' ? ` -q ${opts.quality}` : '';
-    const vlcFlag = opts.player === 'vlc' ? ' -v' : '';
-    return `ani-cli${vlcFlag}${modeFlag}${qFlag} -e ${opts.episode} "${opts.title.replace(/"/g, '\\"')}"`;
-  }
-
-  if (opts.player === 'vlc') {
-    const refr = opts.source.referer ? ` --http-referrer="${opts.source.referer}"` : '';
-    const sub = opts.source.subtitleUrl ? ` ":input-slave=${opts.source.subtitleUrl}"` : '';
-    return `vlc${refr} --play-and-exit --meta-title="${safeTitle}" "${opts.source.url}"${sub}`;
-  }
-
-  const parts = ['mpv'];
-  if (opts.source.referer) parts.push(`--referrer="${opts.source.referer}"`);
-  if (opts.source.origin) parts.push(`--http-header-fields="Origin: ${opts.source.origin}"`);
-  if (opts.source.isHls && !opts.source.subtitleUrl) parts.push('--demuxer-lavf-format=hls');
-  if (opts.source.audioUrl) parts.push(`--audio-file="${opts.source.audioUrl}"`);
-  if (opts.source.subtitleUrl) parts.push(`--sub-file="${opts.source.subtitleUrl}"`);
-  if (opts.extraFlags?.trim()) parts.push(opts.extraFlags.trim());
-  parts.push(`--force-media-title="${safeTitle}"`);
-  parts.push(`"${opts.source.url}"`);
-  return parts.join(' ');
-}
-
 export function parseAniSkipIntervals(payload: unknown): SkipInterval[] {
   if (!payload || typeof payload !== 'object') return [];
-  const data = payload as { found?: boolean; results?: Array<{ skipType?: string; interval?: { startTime?: number; endTime?: number }; episodeLength?: number }> };
+  const data = payload as {
+    found?: boolean;
+    results?: Array<{ skipType?: string; interval?: { startTime?: number; endTime?: number }; episodeLength?: number }>;
+  };
   if (!data.found || !Array.isArray(data.results)) return [];
 
   return data.results
@@ -180,4 +138,93 @@ export function parseAniSkipIntervals(payload: unknown): SkipInterval[] {
 
 export function getActiveSkipInterval(intervals: SkipInterval[], currentTime: number): SkipInterval | null {
   return intervals.find((item) => currentTime >= item.startTime && currentTime < item.endTime - 0.5) ?? null;
+}
+
+/**
+ * Produces prioritized, punctuation-safe search queries for anime title lookup.
+ */
+export function buildSearchCandidates(displayTitle: string, romajiTitle?: string | null): string[] {
+  const candidates: string[] = [];
+  const push = (val?: string | null) => {
+    if (!val) return;
+    const cleaned = val
+      .replace(/[’'`]/g, '')
+      .replace(/[:\-–—/!?.,()]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length >= 2 && !candidates.includes(cleaned)) {
+      candidates.push(cleaned);
+    }
+  };
+
+  push(displayTitle);
+  if (displayTitle.includes(':')) {
+    push(displayTitle.split(':')[0]);
+  }
+  const words = displayTitle
+    .replace(/[’'`]/g, '')
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .trim()
+    .split(/\s+/);
+  if (words.length > 2) {
+    push(words.slice(0, 2).join(' '));
+  }
+  if (words.length > 1) {
+    push(words[0]);
+  }
+  if (romajiTitle && romajiTitle !== displayTitle) {
+    push(romajiTitle);
+  }
+  return candidates;
+}
+
+export interface SlugCandidate {
+  slug: string;
+  title: string;
+}
+
+/**
+ * Picks the best matching anime slug for the requested title & Sub/Dub preference.
+ */
+export function pickBestAnimeSlug(
+  candidates: SlugCandidate[],
+  targetTitle: string,
+  mode: AudioMode
+): SlugCandidate | null {
+  if (candidates.length === 0) return null;
+
+  const normalizeTokens = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[’'`]/g, '')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length > 0 && w !== 'dub' && w !== 'sub');
+
+  const targetTokens = normalizeTokens(targetTitle);
+  const targetHasSeason = /\b(season|part|2nd|3rd|4th|ii|iii)\b/i.test(targetTitle);
+  const wantDub = mode === 'dub';
+
+  let best: SlugCandidate | null = null;
+  let bestScore = -Infinity;
+
+  for (const cand of candidates) {
+    const isDubSlug = cand.slug.endsWith('-dub') || /\(dub\)/i.test(cand.title);
+    if (wantDub !== isDubSlug) continue;
+
+    const candTokens = normalizeTokens(cand.title);
+    const overlap = targetTokens.filter((t) => candTokens.includes(t)).length;
+    const extraPenalty = Math.abs(candTokens.length - targetTokens.length) * 0.4;
+    const isMini = /\b(mini|special|ova|recap)\b/i.test(cand.title) && !/\b(mini|special|ova|recap)\b/i.test(targetTitle);
+    const candHasSeason = /\b(season|part|2nd|3rd|4th)\b/i.test(cand.title);
+    const seasonMismatch = !targetHasSeason && candHasSeason ? 3 : 0;
+
+    const score = overlap * 2 - extraPenalty - (isMini ? 5 : 0) - seasonMismatch;
+    if (score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+
+  return best ?? candidates.find((c) => (wantDub ? c.slug.endsWith('-dub') : !c.slug.endsWith('-dub'))) ?? candidates[0];
 }

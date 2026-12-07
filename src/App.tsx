@@ -225,7 +225,6 @@ export default function App() {
             quality={settings.quality}
             autoSkipIntro={settings.autoSkipIntro}
             autoNextEpisode={settings.autoNextEpisode}
-            playerBackend={settings.playerBackend}
             mpvFlags={settings.mpvFlags}
             onChangeEpisode={(ep) => setPlayingSession({ ...playingSession, episode: ep })}
             onChangeMode={(m) => updateSettings({ mode: m })}
@@ -369,7 +368,12 @@ export default function App() {
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
                 {items.map((anime) => (
-                  <AnimeCard key={anime.id} anime={anime} onOpen={setSelectedSeries} />
+                  <AnimeCard
+                    key={anime.id}
+                    anime={anime}
+                    onOpen={setSelectedSeries}
+                    onQuickPlay={(a) => handlePlayEpisode(a, historyMap.get(a.id) ?? 1)}
+                  />
                 ))}
               </div>
             )}

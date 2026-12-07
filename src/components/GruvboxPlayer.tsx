@@ -2,18 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
   ArrowLeft,
-  Check,
   ChevronLeft,
   ChevronRight,
-  Copy,
   ExternalLink,
   FastForward,
-  Link2,
   Maximize,
   Minimize,
   Pause,
   PictureInPicture2,
   Play,
+  RotateCcw,
+  Subtitles,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -33,9 +32,9 @@ import {
   resolveStream,
 } from '../services/api';
 import {
-  buildMpvCommand,
   formatPlayerTime,
   getActiveSkipInterval,
+  selectStreamQuality,
 } from '../utils/aniCore';
 
 interface GruvboxPlayerProps {
@@ -46,7 +45,6 @@ interface GruvboxPlayerProps {
   quality: QualityPref;
   autoSkipIntro: boolean;
   autoNextEpisode: boolean;
-  playerBackend: PlayerBackend;
   mpvFlags: string;
   onChangeEpisode: (ep: number) => void;
   onChangeMode: (mode: AudioMode) => void;
@@ -65,7 +63,6 @@ export function GruvboxPlayer({
   quality,
   autoSkipIntro,
   autoNextEpisode,
-  playerBackend,
   mpvFlags,
   onChangeEpisode,
   onChangeMode,
@@ -79,11 +76,11 @@ export function GruvboxPlayer({
 
   const [resolution, setResolution] = useState<StreamResolution | null>(null);
   const [activeSource, setActiveSource] = useState<StreamSource | null>(null);
-  const [customStreamUrl, setCustomStreamUrl] = useState('');
-  const [showCustomUrlInput, setShowCustomUrlInput] = useState(false);
+  const [selectedSubUrl, setSelectedSubUrl] = useState<string>('');
   const [useTrailerView, setUseTrailerView] = useState(false);
   const [loadingStream, setLoadingStream] = useState(true);
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   const [skipIntervals, setSkipIntervals] = useState<SkipInterval[]>([]);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -93,7 +90,6 @@ export function GruvboxPlayer({
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [copiedCmd, setCopiedCmd] = useState(false);
   const [desktopFeedback, setDesktopFeedback] = useState<string | null>(null);
 
   const activeSkip = useMemo(
@@ -101,17 +97,19 @@ export function GruvboxPlayer({
     [skipIntervals, currentTime]
   );
 
-  // Load AniSkip OP/ED intervals and stream resolution whenever anime/episode/mode changes
+  // Resolve episode stream & AniSkip intervals directly on open / episode change
   useEffect(() => {
     let cancelled = false;
     setLoadingStream(true);
     setStreamError(null);
     setUseTrailerView(false);
     setDesktopFeedback(null);
+    setCurrentTime(0);
 
     Promise.all([
       resolveStream({
         title: anime.displayTitle,
+        romaji: anime.title.romaji,
         episode,
         mode,
         quality,
@@ -119,21 +117,30 @@ export function GruvboxPlayer({
       }),
       fetchAniSkip(anime.malId, episode),
     ])
-      .then(([streamRes, skips]) => {
+      .then(([streamRes, aniSkips]) => {
         if (cancelled) return;
         setResolution(streamRes);
-        setSkipIntervals(skips);
+
+        const mergedSkips =
+          aniSkips.length > 0
+            ? aniSkips
+            : streamRes.skipIntervals ?? [];
+        setSkipIntervals(mergedSkips);
+
         if (streamRes.ok && streamRes.selected) {
-          setActiveSource(streamRes.selected);
+          const picked = selectStreamQuality(streamRes.sources, quality) || streamRes.selected;
+          setActiveSource(picked);
+          setSelectedSubUrl(picked.subtitleUrl || '');
           setStreamError(null);
         } else {
           setActiveSource(null);
-          setStreamError(streamRes.message || 'Stream unavailable in this environment.');
+          setSelectedSubUrl('');
+          setStreamError(streamRes.message || 'Could not load this episode stream.');
         }
       })
       .catch((err) => {
         if (!cancelled) {
-          setStreamError((err as Error).message || 'Failed to resolve episode stream.');
+          setStreamError((err as Error).message || 'Failed to load episode.');
         }
       })
       .finally(() => {
@@ -143,7 +150,16 @@ export function GruvboxPlayer({
     return () => {
       cancelled = true;
     };
-  }, [anime.id, anime.displayTitle, anime.malId, anime.miruroId, episode, mode, quality]);
+  }, [anime.id, anime.displayTitle, anime.title.romaji, anime.malId, anime.miruroId, episode, mode, quality, reloadNonce]);
+
+  // Switch quality variant directly if sources already loaded
+  const handleSelectQuality = (nextQuality: QualityPref) => {
+    onChangeQuality(nextQuality);
+    if (resolution?.sources?.length) {
+      const picked = selectStreamQuality(resolution.sources, nextQuality);
+      if (picked) setActiveSource(picked);
+    }
+  };
 
   // Wire Hls.js or native video playback when activeSource changes
   useEffect(() => {
@@ -156,10 +172,10 @@ export function GruvboxPlayer({
     }
 
     const playbackUrl =
-      !isTauriDesktop() && activeSource.isHls && activeSource.referer
+      !isTauriDesktop() && activeSource.isHls
         ? `/api/hls-proxy?${new URLSearchParams({
             url: activeSource.url,
-            referer: activeSource.referer,
+            referer: activeSource.referer || '',
             origin: activeSource.origin || '',
           }).toString()}`
         : activeSource.url;
@@ -177,7 +193,7 @@ export function GruvboxPlayer({
       });
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (data.fatal) {
-          setStreamError(`HLS playback error (${data.details}). Try another quality or external mpv.`);
+          setStreamError('Stream playback interrupted. Try retrying or switching Sub/Dub.');
         }
       });
     } else {
@@ -193,9 +209,9 @@ export function GruvboxPlayer({
     };
   }, [activeSource]);
 
-  // Save initial/periodic watch history entry
+  // Save watch progress entry on episode open
   useEffect(() => {
-    onSaveProgress(episode, currentTime, duration || 1440);
+    onSaveProgress(episode, 0, duration || 1440);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [anime.id, episode]);
 
@@ -243,7 +259,7 @@ export function GruvboxPlayer({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Keyboard shortcuts matching standard media players
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -274,73 +290,23 @@ export function GruvboxPlayer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeSkip, handleSkipInterval, seekBy, toggleFullscreen, togglePlay]);
 
-  const cliCommand = useMemo(
-    () =>
-      buildMpvCommand({
+  const handleLaunchExternal = async (kind: PlayerBackend) => {
+    if (!isTauriDesktop() || !activeSource) return;
+    try {
+      const msg = await launchDesktopPlayer({
+        playerKind: kind,
         title: anime.displayTitle,
         episode,
-        source: activeSource,
-        player: playerBackend === 'builtin' ? 'mpv' : playerBackend,
-        mode,
-        quality,
+        streamUrl: activeSource.url,
+        referer: activeSource.referer,
+        origin: activeSource.origin,
+        subtitleUrl: activeSource.subtitleUrl,
+        audioUrl: activeSource.audioUrl,
         extraFlags: mpvFlags,
-      }),
-    [activeSource, anime.displayTitle, episode, mode, mpvFlags, playerBackend, quality]
-  );
-
-  const handleLoadCustomUrl = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = customStreamUrl.trim();
-    if (!trimmed) return;
-    setUseTrailerView(false);
-    setStreamError(null);
-    setActiveSource({
-      quality: 'custom',
-      server: 'custom',
-      url: trimmed,
-      referer: '',
-      origin: '',
-      isHls: trimmed.includes('.m3u8'),
-    });
-  };
-
-  const handleLaunchExternal = async (kind: PlayerBackend) => {
-    if (isTauriDesktop() && activeSource) {
-      try {
-        const msg = await launchDesktopPlayer({
-          playerKind: kind,
-          title: anime.displayTitle,
-          episode,
-          streamUrl: activeSource.url,
-          referer: activeSource.referer,
-          origin: activeSource.origin,
-          subtitleUrl: activeSource.subtitleUrl,
-          audioUrl: activeSource.audioUrl,
-          extraFlags: mpvFlags,
-        });
-        setDesktopFeedback(msg);
-      } catch (err) {
-        setDesktopFeedback((err as Error).message);
-      }
-      return;
-    }
-
-    const cmd = buildMpvCommand({
-      title: anime.displayTitle,
-      episode,
-      source: activeSource,
-      player: kind === 'builtin' ? 'mpv' : kind,
-      mode,
-      quality,
-      extraFlags: mpvFlags,
-    });
-    try {
-      await navigator.clipboard.writeText(cmd);
-      setCopiedCmd(true);
-      setDesktopFeedback(`Copied ${kind.toUpperCase()} command to clipboard.`);
-      setTimeout(() => setCopiedCmd(false), 2000);
-    } catch {
-      setDesktopFeedback(cmd);
+      });
+      setDesktopFeedback(msg);
+    } catch (err) {
+      setDesktopFeedback((err as Error).message);
     }
   };
 
@@ -358,7 +324,22 @@ export function GruvboxPlayer({
     }
   };
 
+  const proxiedSubtitleUrl = useMemo(() => {
+    if (!selectedSubUrl) return '';
+    if (isTauriDesktop()) return selectedSubUrl;
+    return `/api/hls-proxy?${new URLSearchParams({
+      url: selectedSubUrl,
+      referer: activeSource?.referer || 'https://megaplay.buzz/',
+      origin: activeSource?.origin || 'https://megaplay.buzz',
+    }).toString()}`;
+  }, [selectedSubUrl, activeSource?.referer, activeSource?.origin]);
+
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const availableSubtitles = activeSource?.subtitles || [];
+  const availableQualities = useMemo(() => {
+    const list = resolution?.sources?.map((s) => s.quality) || [];
+    return list.length > 0 ? Array.from(new Set(list)) : ['best', '1080p', '720p', '480p'];
+  }, [resolution]);
 
   return (
     <section aria-label="Video player workspace" className="max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-6">
@@ -378,7 +359,7 @@ export function GruvboxPlayer({
               {anime.displayTitle}
             </h1>
             <p className="text-xs text-[var(--gb-fg4)] tabular-nums">
-              Episode {episode} of {totalEpisodes} · {mode.toUpperCase()} · {quality}
+              Episode {episode} of {totalEpisodes} · {mode.toUpperCase()} · {activeSource?.quality || quality}
             </p>
           </div>
         </div>
@@ -426,6 +407,7 @@ export function GruvboxPlayer({
               <>
                 <video
                   ref={videoRef}
+                  crossOrigin="anonymous"
                   className="w-full h-full object-contain bg-black"
                   playsInline
                   onClick={togglePlay}
@@ -451,8 +433,15 @@ export function GruvboxPlayer({
                     }
                   }}
                 >
-                  {activeSource.subtitleUrl && (
-                    <track kind="subtitles" src={activeSource.subtitleUrl} srcLang="en" label="English" default />
+                  {proxiedSubtitleUrl && (
+                    <track
+                      key={proxiedSubtitleUrl}
+                      kind="subtitles"
+                      src={proxiedSubtitleUrl}
+                      srcLang="en"
+                      label="Subtitles"
+                      default
+                    />
                   )}
                 </video>
 
@@ -482,7 +471,7 @@ export function GruvboxPlayer({
                               key={`${seg.skipType}-${seg.startTime}`}
                               aria-hidden="true"
                               style={{ left: `${left}%`, width: `${Math.max(1, width)}%` }}
-                              className="absolute inset-y-0 bg-[#fabd2f]/70"
+                              className="absolute inset-y-0 bg-[#fabd2f]/75"
                             />
                           );
                         })}
@@ -597,54 +586,51 @@ export function GruvboxPlayer({
                 </div>
               </>
             ) : (
-              /* Stream Loading or Upstream Cloudflare Info State */
+              /* Loading or Retry State */
               <div className="w-full h-full flex flex-col items-center justify-center p-6 sm:p-10 text-center bg-gradient-to-br from-[#1d2021] via-[#282828] to-[#3c3836]">
                 {loadingStream ? (
                   <div className="space-y-2">
                     <p className="font-display text-lg font-semibold text-[#fbf1c7]">
-                      Resolving Episode {episode} ({mode.toUpperCase()})...
+                      Loading Episode {episode} ({mode.toUpperCase()})...
                     </p>
                     <p className="text-xs text-[#a89984]">
-                      Querying stream sources and AniSkip intro timestamps
+                      Preparing video stream and subtitles
                     </p>
                   </div>
                 ) : (
-                  <div className="max-w-2xl space-y-4">
+                  <div className="max-w-xl space-y-4">
                     <p className="font-display text-lg font-semibold text-[#fbf1c7]">
-                      {resolution?.cloudflareBlocked
-                        ? 'Direct Stream Requires Desktop / Residential IP'
-                        : 'Stream Ready for External Launch or Custom URL'}
+                      Episode {episode} Not Available in {mode.toUpperCase()}
                     </p>
                     <p className="text-sm text-[#d5c4a1] leading-relaxed">
                       {streamError}
                     </p>
                     <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setReloadNonce((n) => n + 1)}
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-[#d65d0e] text-[#fbf1c7] hover:bg-[#fe8019] transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Retry</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeMode(mode === 'sub' ? 'dub' : 'sub')}
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border border-[#665c54] bg-[#3c3836] text-[#fbf1c7] hover:bg-[#504945] transition-colors cursor-pointer"
+                      >
+                        <span>Try {mode === 'sub' ? 'DUB' : 'SUB'}</span>
+                      </button>
                       {anime.trailerUrl && (
                         <button
                           type="button"
                           onClick={() => setUseTrailerView(true)}
-                          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-[#d65d0e] text-[#fbf1c7] hover:bg-[#fe8019] transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border border-[#665c54] bg-[#282828] text-[#ebdbb2] hover:bg-[#3c3836] transition-colors cursor-pointer"
                         >
                           <Play className="w-3.5 h-3.5 fill-current" />
-                          <span>Watch Official Trailer</span>
+                          <span>Watch Trailer</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => setShowCustomUrlInput((v) => !v)}
-                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border border-[#665c54] bg-[#3c3836] text-[#fbf1c7] hover:bg-[#504945] transition-colors cursor-pointer"
-                      >
-                        <Link2 className="w-3.5 h-3.5" />
-                        <span>Load HLS / MP4 URL</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleLaunchExternal('mpv')}
-                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border border-[#665c54] bg-[#282828] text-[#8ec07c] hover:bg-[#3c3836] transition-colors cursor-pointer"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>{isTauriDesktop() ? 'Launch in mpv' : 'Copy ani-cli Command'}</span>
-                      </button>
                     </div>
                   </div>
                 )}
@@ -652,34 +638,7 @@ export function GruvboxPlayer({
             )}
           </div>
 
-          {/* Custom Stream URL Form (Disclosure) */}
-          {showCustomUrlInput && (
-            <form
-              onSubmit={handleLoadCustomUrl}
-              className="flex flex-col sm:flex-row gap-3 p-4 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)]"
-            >
-              <label className="sr-only" htmlFor="custom-stream-input">
-                Stream URL
-              </label>
-              <input
-                id="custom-stream-input"
-                type="url"
-                value={customStreamUrl}
-                onChange={(e) => setCustomStreamUrl(e.target.value)}
-                placeholder="https://example.com/episode.m3u8 or .mp4"
-                required
-                className="flex-1 px-3.5 py-2 text-sm font-mono rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg0)] placeholder:text-[var(--gb-fg4)] focus-visible:outline-2 focus-visible:outline-[var(--gb-orange)]"
-              />
-              <button
-                type="submit"
-                className="px-4 py-2 text-xs font-semibold rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7] hover:bg-[var(--gb-orange)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                Play Stream
-              </button>
-            </form>
-          )}
-
-          {/* Stream Bar: Sub/Dub, Quality, AniSkip Summary, External Players */}
+          {/* Stream Bar: Sub/Dub, Quality, Subtitle Track, AniSkip Summary, Native Desktop Players */}
           <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)]">
             <div className="flex flex-wrap items-center gap-3">
               <div role="group" aria-label="Audio track" className="inline-flex p-1 rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)]">
@@ -702,20 +661,41 @@ export function GruvboxPlayer({
               <label className="inline-flex items-center gap-2 text-xs text-[var(--gb-fg3)]">
                 <span>Quality</span>
                 <select
-                  value={quality}
-                  onChange={(e) => onChangeQuality(e.target.value as QualityPref)}
+                  aria-label="Stream quality"
+                  value={activeSource?.quality || quality}
+                  onChange={(e) => handleSelectQuality(e.target.value as QualityPref)}
                   className="px-2.5 py-1.5 rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg0)] text-xs font-mono cursor-pointer"
                 >
-                  <option value="best">best</option>
-                  <option value="1080p">1080p</option>
-                  <option value="720p">720p</option>
-                  <option value="480p">480p</option>
+                  {availableQualities.map((q) => (
+                    <option key={q} value={q}>
+                      {q}
+                    </option>
+                  ))}
                 </select>
               </label>
 
+              {availableSubtitles.length > 0 && (
+                <label className="inline-flex items-center gap-2 text-xs text-[var(--gb-fg3)]">
+                  <Subtitles className="w-3.5 h-3.5 text-[var(--gb-aqua)]" aria-hidden="true" />
+                  <select
+                    aria-label="Subtitle language"
+                    value={selectedSubUrl}
+                    onChange={(e) => setSelectedSubUrl(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg0)] text-xs cursor-pointer max-w-[140px]"
+                  >
+                    <option value="">Subtitles Off</option>
+                    {availableSubtitles.map((sub) => (
+                      <option key={sub.url} value={sub.url}>
+                        {sub.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
               {skipIntervals.length > 0 && (
                 <span className="text-xs font-mono text-[var(--gb-yellow)] tabular-nums">
-                  AniSkip:{' '}
+                  Skip markers:{' '}
                   {skipIntervals
                     .map(
                       (s) =>
@@ -726,40 +706,31 @@ export function GruvboxPlayer({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowCustomUrlInput((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg1)] hover:bg-[var(--gb-bg2)] transition-colors cursor-pointer"
-              >
-                <Link2 className="w-3.5 h-3.5" />
-                <span>Custom URL</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleLaunchExternal('mpv')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg1)] hover:bg-[var(--gb-bg2)] transition-colors cursor-pointer"
-              >
-                {copiedCmd ? <Check className="w-3.5 h-3.5 text-[var(--gb-green)]" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{isTauriDesktop() ? 'Open mpv' : 'mpv CLI'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleLaunchExternal('vlc')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg1)] hover:bg-[var(--gb-bg2)] transition-colors cursor-pointer"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>{isTauriDesktop() ? 'Open VLC' : 'VLC CLI'}</span>
-              </button>
-            </div>
+            {isTauriDesktop() && activeSource && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleLaunchExternal('mpv')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg1)] hover:bg-[var(--gb-bg2)] transition-colors cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open in mpv</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleLaunchExternal('vlc')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg1)] hover:bg-[var(--gb-bg2)] transition-colors cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open in VLC</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {desktopFeedback && (
             <p className="text-xs font-mono text-[var(--gb-aqua)] px-1">{desktopFeedback}</p>
           )}
-          <p className="text-xs font-mono text-[var(--gb-fg4)] truncate px-1" title={cliCommand}>
-            {cliCommand}
-          </p>
         </div>
 
         {/* Right Episode Rail */}

@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildMpvCommand,
+  buildSearchCandidates,
   formatCountdownSeconds,
   formatPlayerTime,
   getActiveSkipInterval,
   parseAniSkipIntervals,
   parseM3u8Playlist,
+  pickBestAnimeSlug,
   selectStreamQuality,
 } from './aniCore';
 import type { StreamSource } from '../types/anime';
@@ -35,9 +36,9 @@ test('parseM3u8Playlist parses variants, resolves relative URLs, and sorts desce
 
 test('selectStreamQuality picks exact match, best, or nearest lower fallback', () => {
   const sources: StreamSource[] = [
-    { quality: '480p', server: 'kiwi', url: 'https://x/480', referer: '', origin: '', isHls: true },
-    { quality: '1080p', server: 'kiwi', url: 'https://x/1080', referer: '', origin: '', isHls: true },
-    { quality: '720p', server: 'kiwi', url: 'https://x/720', referer: '', origin: '', isHls: true },
+    { quality: '480p', server: 'gogo', url: 'https://x/480', referer: '', origin: '', isHls: true },
+    { quality: '1080p', server: 'gogo', url: 'https://x/1080', referer: '', origin: '', isHls: true },
+    { quality: '720p', server: 'gogo', url: 'https://x/720', referer: '', origin: '', isHls: true },
   ];
 
   assert.equal(selectStreamQuality(sources, 'best')?.quality, '1080p');
@@ -70,30 +71,24 @@ test('parseAniSkipIntervals and getActiveSkipInterval detect active intro window
   assert.equal(getActiveSkipInterval(intervals, 1340)?.skipType, 'ed');
 });
 
-test('buildMpvCommand produces valid ani-cli fallback and mpv commands', () => {
-  const fallback = buildMpvCommand({
-    title: 'Sousou no Frieren',
-    episode: 4,
-    mode: 'dub',
-    quality: '720p',
-  });
-  assert.equal(fallback, 'ani-cli --dub -q 720p -e 4 "Sousou no Frieren"');
+test('buildSearchCandidates and pickBestAnimeSlug match base season and dub cleanly', () => {
+  const queries = buildSearchCandidates('Frieren: Beyond Journey’s End', 'Sousou no Frieren');
+  assert.ok(queries.includes('Frieren'));
+  assert.ok(queries.includes('Sousou no Frieren'));
 
-  const direct = buildMpvCommand({
-    title: 'Sousou no Frieren',
-    episode: 4,
-    player: 'mpv',
-    source: {
-      quality: '1080p',
-      server: 'kiwi',
-      url: 'https://cdn.example.com/ep4.m3u8',
-      referer: 'https://miruro.cx/',
-      origin: 'https://miruro.cx',
-      isHls: true,
-      subtitleUrl: 'https://cdn.example.com/en.vtt',
-    },
-  });
-  assert.ok(direct.includes('--referrer="https://miruro.cx/"'));
-  assert.ok(direct.includes('--sub-file="https://cdn.example.com/en.vtt"'));
-  assert.ok(direct.includes('--force-media-title="Sousou no Frieren Episode 4"'));
+  const candidates = [
+    { slug: 'frieren-beyond-journey-s-end-season-2', title: 'Frieren: Beyond Journey’s End Season 2' },
+    { slug: 'sousou-no-frieren-mini-anime', title: 'Sousou no Frieren Mini Anime' },
+    { slug: 'frieren-beyond-journey-s-end', title: 'Frieren: Beyond Journey’s End' },
+    { slug: 'frieren-beyond-journey-s-end-dub', title: 'Frieren: Beyond Journey’s End (Dub)' },
+  ];
+
+  assert.equal(
+    pickBestAnimeSlug(candidates, 'Frieren: Beyond Journey’s End', 'sub')?.slug,
+    'frieren-beyond-journey-s-end'
+  );
+  assert.equal(
+    pickBestAnimeSlug(candidates, 'Frieren: Beyond Journey’s End', 'dub')?.slug,
+    'frieren-beyond-journey-s-end-dub'
+  );
 });

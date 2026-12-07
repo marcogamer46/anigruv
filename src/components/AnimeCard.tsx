@@ -6,9 +6,10 @@ import { AnimeCover } from './AnimeCover';
 interface AnimeCardProps {
   anime: AnimeItem;
   onOpen: (anime: AnimeItem) => void;
+  onQuickPlay?: (anime: AnimeItem) => void;
 }
 
-export function AnimeCard({ anime, onOpen }: AnimeCardProps) {
+export function AnimeCard({ anime, onOpen, onQuickPlay }: AnimeCardProps) {
   const scoreDisplay = anime.averageScore ? `${(anime.averageScore / 10).toFixed(1)}` : null;
   const epsDisplay = anime.nextAiringEpisode
     ? `Ep ${anime.nextAiringEpisode.episode} in ${formatCountdownSeconds(anime.nextAiringEpisode.timeUntilAiring)}`
@@ -17,7 +18,7 @@ export function AnimeCard({ anime, onOpen }: AnimeCardProps) {
       : anime.format || 'Series';
 
   return (
-    <article className="group flex flex-col rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)] overflow-hidden transition-transform duration-200 hover:-translate-y-0.5">
+    <article className="group relative flex flex-col rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)] overflow-hidden transition-transform duration-200 hover:-translate-y-0.5">
       <button
         type="button"
         onClick={() => onOpen(anime)}
@@ -32,12 +33,8 @@ export function AnimeCard({ anime, onOpen }: AnimeCardProps) {
           />
           <div
             aria-hidden="true"
-            className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[var(--gb-scrim)] to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex items-end justify-end p-3"
-          >
-            <span className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7]">
-              <Play className="w-4 h-4 fill-current" />
-            </span>
-          </div>
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[var(--gb-scrim)] to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200"
+          />
         </div>
 
         <div className="p-3.5 flex flex-col gap-1.5 flex-1">
@@ -51,6 +48,18 @@ export function AnimeCard({ anime, onOpen }: AnimeCardProps) {
           </p>
         </div>
       </button>
+
+      {onQuickPlay && (
+        <button
+          type="button"
+          onClick={() => onQuickPlay(anime)}
+          aria-label={`Watch ${anime.displayTitle} immediately`}
+          title="Watch Episode 1"
+          className="absolute right-2.5 bottom-[4.75rem] inline-flex items-center justify-center w-9 h-9 rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7] hover:bg-[var(--gb-orange)] shadow-md opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#fbf1c7]"
+        >
+          <Play className="w-4 h-4 fill-current" aria-hidden="true" />
+        </button>
+      )}
     </article>
   );
 }

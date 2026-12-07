@@ -58,6 +58,7 @@ export async function fetchAnimeDetail(id: number): Promise<{ anime: AnimeItem; 
 
 export async function resolveStream(params: {
   title: string;
+  romaji?: string;
   episode: number;
   mode: AudioMode;
   quality: QualityPref;
@@ -66,6 +67,7 @@ export async function resolveStream(params: {
   if (isTauriDesktop()) {
     return tauriInvoke<StreamResolution>('resolve_stream', {
       title: params.title,
+      romaji: params.romaji ?? null,
       episode: String(params.episode),
       mode: params.mode,
       quality: params.quality,
@@ -78,6 +80,7 @@ export async function resolveStream(params: {
     mode: params.mode,
     quality: params.quality,
   });
+  if (params.romaji) qs.set('romaji', params.romaji);
   if (params.miruroId) qs.set('miruroId', params.miruroId);
   const res = await fetch(`/api/stream?${qs.toString()}`);
   if (!res.ok) throw new Error('Stream resolution failed');

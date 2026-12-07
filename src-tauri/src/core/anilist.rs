@@ -113,6 +113,7 @@ fn clean_description(raw: Option<String>) -> String {
             .replace("</i>", "")
             .replace("<b>", "")
             .replace("</b>", "")
+            .replace("\n\n\n", "\n\n")
             .trim()
             .to_string(),
         None => "No synopsis available.".to_string(),
