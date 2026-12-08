@@ -153,7 +153,7 @@ test('buildPaginationItems formats numbered page windows and ellipses cleanly', 
   assert.deepEqual(buildPaginationItems(20, 20), [1, 'ellipsis', 17, 18, 19, 20]);
 });
 
-test('buildStaticEmbedSources builds VidNest plus TMDB TV and MOVIE mirrors', () => {
+test('buildStaticEmbedSources prioritizes VidLink, VidSrc, and VidRock ahead of VidNest fallback', () => {
   const tvSources = buildStaticEmbedSources({
     anilistId: 20958,
     episode: 1,
@@ -162,10 +162,10 @@ test('buildStaticEmbedSources builds VidNest plus TMDB TV and MOVIE mirrors', ()
     mapping: { tmdbId: 1429, mediaType: 'TV', seasonNumber: 2, episodeNumber: 1 },
   });
   assert.equal(tvSources.length, 4);
-  assert.equal(tvSources[0].url, 'https://vidnest.fun/anime/20958/1/dub?accent=fe8019');
+  assert.equal(tvSources[0].url, 'https://vidlink.pro/tv/1429/2/1?primaryColor=fe8019&autoplay=false');
   assert.equal(tvSources[1].url, 'https://vidsrc.to/embed/tv/1429/2/1');
   assert.equal(tvSources[2].url, 'https://vidrock.net/tv/1429/2/1');
-  assert.equal(tvSources[3].url, 'https://player.vidzee.wtf/embed/tv/1429/2/1');
+  assert.equal(tvSources[3].url, 'https://vidnest.fun/anime/20958/1/dub?accent=fe8019');
 
   const stringTmdb = buildStaticEmbedSources({
     anilistId: 21,
@@ -175,6 +175,7 @@ test('buildStaticEmbedSources builds VidNest plus TMDB TV and MOVIE mirrors', ()
     mapping: { tmdbId: '37854', mediaType: 'TV', seasonNumber: 1, episodeNumber: 1 },
   });
   assert.equal(stringTmdb.length, 4);
+  assert.equal(stringTmdb[0].url, 'https://vidlink.pro/tv/37854/1/1?primaryColor=fe8019&autoplay=false');
   assert.equal(stringTmdb[1].url, 'https://vidsrc.to/embed/tv/37854/1/1');
 
   const movieSources = buildStaticEmbedSources({
@@ -184,6 +185,7 @@ test('buildStaticEmbedSources builds VidNest plus TMDB TV and MOVIE mirrors', ()
     format: 'MOVIE',
     mapping: { tmdbId: 372058, mediaType: 'MOVIE' },
   });
+  assert.equal(movieSources[0].url, 'https://vidlink.pro/movie/372058?primaryColor=fe8019&autoplay=false');
   assert.equal(movieSources[1].url, 'https://vidsrc.to/embed/movie/372058');
 
   const fallbackOnly = buildStaticEmbedSources({
@@ -193,6 +195,7 @@ test('buildStaticEmbedSources builds VidNest plus TMDB TV and MOVIE mirrors', ()
     mapping: null,
   });
   assert.equal(fallbackOnly.length, 1);
+  assert.equal(fallbackOnly[0].server, 'vidnest');
   assert.equal(fallbackOnly[0].isEmbed, true);
 });
 

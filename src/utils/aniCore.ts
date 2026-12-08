@@ -495,23 +495,22 @@ export function buildStaticEmbedSources(params: {
   mapping?: StaticEmbedMapping | null;
 }): StreamSource[] {
   const { anilistId, episode, mode, format, mapping } = params;
-  const sources: StreamSource[] = [
-    {
-      quality: 'VidNest',
-      server: 'vidnest',
-      url: `https://vidnest.fun/anime/${anilistId}/${episode}/${mode}?accent=fe8019`,
-      referer: '',
-      origin: '',
-      isHls: false,
-      isEmbed: true,
-    },
-  ];
+  const sources: StreamSource[] = [];
 
   const tmdbId = mapping?.tmdbId != null ? Number(mapping.tmdbId) : NaN;
   if (Number.isFinite(tmdbId) && tmdbId > 0) {
     const isMovie = format === 'MOVIE' || mapping?.mediaType === 'MOVIE';
     if (isMovie) {
       sources.push(
+        {
+          quality: 'VidLink',
+          server: 'vidlink',
+          url: `https://vidlink.pro/movie/${tmdbId}?primaryColor=fe8019&autoplay=false`,
+          referer: '',
+          origin: '',
+          isHls: false,
+          isEmbed: true,
+        },
         {
           quality: 'VidSrc',
           server: 'vidsrc',
@@ -529,21 +528,21 @@ export function buildStaticEmbedSources(params: {
           origin: '',
           isHls: false,
           isEmbed: true,
-        },
-        {
-          quality: 'VidZee',
-          server: 'vidzee',
-          url: `https://player.vidzee.wtf/embed/movie/${tmdbId}`,
-          referer: '',
-          origin: '',
-          isHls: false,
-          isEmbed: true,
         }
       );
     } else {
       const season = Math.max(1, mapping?.seasonNumber ?? 1);
       const epNum = Math.max(1, mapping?.episodeNumber ?? episode);
       sources.push(
+        {
+          quality: 'VidLink',
+          server: 'vidlink',
+          url: `https://vidlink.pro/tv/${tmdbId}/${season}/${epNum}?primaryColor=fe8019&autoplay=false`,
+          referer: '',
+          origin: '',
+          isHls: false,
+          isEmbed: true,
+        },
         {
           quality: 'VidSrc',
           server: 'vidsrc',
@@ -561,19 +560,20 @@ export function buildStaticEmbedSources(params: {
           origin: '',
           isHls: false,
           isEmbed: true,
-        },
-        {
-          quality: 'VidZee',
-          server: 'vidzee',
-          url: `https://player.vidzee.wtf/embed/tv/${tmdbId}/${season}/${epNum}`,
-          referer: '',
-          origin: '',
-          isHls: false,
-          isEmbed: true,
         }
       );
     }
   }
+
+  sources.push({
+    quality: 'VidNest',
+    server: 'vidnest',
+    url: `https://vidnest.fun/anime/${anilistId}/${episode}/${mode}?accent=fe8019`,
+    referer: '',
+    origin: '',
+    isHls: false,
+    isEmbed: true,
+  });
 
   return sources;
 }

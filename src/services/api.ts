@@ -18,8 +18,6 @@ import {
   type StaticEmbedMapping,
 } from '../utils/aniCore';
 
-const aniZipCache = new Map<number, { tmdbId?: number | string | null; mediaType?: string | null; episodes?: Record<string, { seasonNumber?: number; episodeNumber?: number }> } | null>();
-
 const LOCAL_HISTORY_KEY = 'anigruv-history-v1';
 const SETTINGS_KEY = 'anigruv-settings-v1';
 const ANILIST_ENDPOINT = 'https://graphql.anilist.co';
@@ -330,6 +328,43 @@ export async function fetchAnimeDetail(id: number): Promise<{ anime: AnimeItem; 
   return { anime, episodeNumbers };
 }
 
+interface CachedMappingEntry {
+  tmdbId?: number | string | null;
+  mediaType?: string | null;
+  defaultSeason?: number | null;
+  episodes?: Record<string, { seasonNumber?: number; episodeNumber?: number }>;
+}
+
+const mappingCache = new Map<number, CachedMappingEntry | null>();
+
+async function fetchFallbackRelationsMapping(anilistId: number): Promise<CachedMappingEntry | null> {
+  const endpoints = [
+    `https://relations.yuna.moe/api/v2/ids?source=anilist&id=${anilistId}`,
+    `https://arm.haglund.dev/api/v2/ids?source=anilist&id=${anilistId}`,
+  ];
+  for (const url of endpoints) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        themoviedb?: number | string | null;
+        'themoviedb-season'?: number | null;
+        media?: string | null;
+      };
+      if (json.themoviedb) {
+        return {
+          tmdbId: json.themoviedb,
+          mediaType: json.media ?? null,
+          defaultSeason: json['themoviedb-season'] ?? 1,
+        };
+      }
+    } catch {
+      // try next fallback ID resolver
+    }
+  }
+  return null;
+}
+
 export async function resolveStaticMirrors(params: {
   anilistId?: number;
   episode: number;
@@ -347,25 +382,48 @@ export async function resolveStaticMirrors(params: {
 
   let mapping: StaticEmbedMapping | null = null;
   try {
-    let cached = aniZipCache.get(params.anilistId);
+    let cached = mappingCache.get(params.anilistId);
     if (cached === undefined) {
-      const res = await fetch(`https://api.ani.zip/mappings?anilist_id=${params.anilistId}`, {
-        signal: AbortSignal.timeout(4500),
-      });
-      if (res.ok) {
-        const json = (await res.json()) as {
-          mappings?: { themoviedb_id?: number | string; type?: string };
-          episodes?: Record<string, { seasonNumber?: number; episodeNumber?: number }>;
-        };
-        cached = {
-          tmdbId: json.mappings?.themoviedb_id ?? null,
-          mediaType: json.mappings?.type ?? null,
-          episodes: json.episodes,
-        };
-      } else {
+      let hadNetworkSuccess = false;
+      try {
+        const res = await fetch(`https://api.ani.zip/mappings?anilist_id=${params.anilistId}`, {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (res.ok) {
+          hadNetworkSuccess = true;
+          const json = (await res.json()) as {
+            mappings?: { themoviedb_id?: number | string; type?: string };
+            episodes?: Record<string, { seasonNumber?: number; episodeNumber?: number }>;
+          };
+          if (json.mappings?.themoviedb_id) {
+            cached = {
+              tmdbId: json.mappings.themoviedb_id,
+              mediaType: json.mappings.type ?? null,
+              episodes: json.episodes,
+            };
+          }
+        }
+      } catch {
+        // fall through to secondary ID mapping resolvers
+      }
+
+      if (!cached?.tmdbId) {
+        const fallback = await fetchFallbackRelationsMapping(params.anilistId);
+        if (fallback?.tmdbId) {
+          cached = {
+            ...fallback,
+            episodes: cached?.episodes,
+          };
+          hadNetworkSuccess = true;
+        }
+      }
+
+      if (cached?.tmdbId) {
+        mappingCache.set(params.anilistId, cached);
+      } else if (hadNetworkSuccess) {
+        mappingCache.set(params.anilistId, null);
         cached = null;
       }
-      aniZipCache.set(params.anilistId, cached);
     }
 
     if (cached?.tmdbId) {
@@ -373,7 +431,7 @@ export async function resolveStaticMirrors(params: {
       mapping = {
         tmdbId: cached.tmdbId,
         mediaType: cached.mediaType ?? null,
-        seasonNumber: epMeta?.seasonNumber ?? null,
+        seasonNumber: epMeta?.seasonNumber ?? cached.defaultSeason ?? null,
         episodeNumber: epMeta?.episodeNumber ?? params.episode,
       };
     }

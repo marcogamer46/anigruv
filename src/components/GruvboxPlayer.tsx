@@ -548,7 +548,8 @@ export function GruvboxPlayer({
                 src={activeSource.url}
                 className="w-full h-full border-0 bg-black"
                 allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
-                referrerPolicy="no-referrer"
+                allowFullScreen
+                referrerPolicy="strict-origin-when-cross-origin"
               />
             ) : activeSource ? (
               <>
@@ -923,6 +924,11 @@ export function GruvboxPlayer({
                       </button>
                     );
                   })}
+                  {resolution.sources.length > 1 && (
+                    <span className="text-[11px] text-[var(--gb-fg4)] ml-1">
+                      Switch server if mirror fails
+                    </span>
+                  )}
                 </div>
               ) : (
                 <label className="inline-flex items-center gap-2 text-xs text-[var(--gb-fg3)]">
