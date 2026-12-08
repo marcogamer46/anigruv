@@ -35,6 +35,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   quality: 'best',
   autoSkipIntro: false,
   autoNextEpisode: true,
+  adBlockEnabled: false,
   streamServerUrl: '',
 };
 
@@ -319,9 +320,11 @@ export default function App() {
             initialTime={playingSession.initialTime ?? 0}
             autoSkipIntro={settings.autoSkipIntro}
             autoNextEpisode={settings.autoNextEpisode}
+            adBlockEnabled={settings.adBlockEnabled}
             onChangeEpisode={(ep) => setPlayingSession({ ...playingSession, episode: ep, initialTime: 0 })}
             onChangeMode={(m) => updateSettings({ mode: m })}
             onChangeQuality={(q) => updateSettings({ quality: q })}
+            onToggleAdBlock={() => updateSettings({ adBlockEnabled: !settings.adBlockEnabled })}
             onSaveProgress={handleSaveProgress}
             onBack={() => setPlayingSession(null)}
           />

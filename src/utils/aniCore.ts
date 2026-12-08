@@ -578,5 +578,32 @@ export function buildStaticEmbedSources(params: {
   return sources;
 }
 
+const POPUP_AD_SERVERS = new Set(['vidsrc', 'vidrock']);
+
+/**
+ * Filters out aggressive popunder/ad-network embed mirrors and prioritizes
+ * ad-free mirrors (or native HLS) when the in-site AdBlock shield is active.
+ */
+export function filterStreamSourcesForAdBlock(
+  sources: StreamSource[],
+  adBlockEnabled: boolean
+): StreamSource[] {
+  if (!adBlockEnabled || sources.length === 0) {
+    return sources;
+  }
+
+  const nativeStreams = sources.filter((s) => !s.isEmbed);
+  const cleanMirrors = sources.filter((s) => s.isEmbed && !POPUP_AD_SERVERS.has(s.server));
+
+  cleanMirrors.sort((a, b) => {
+    if (a.server === 'vidnest' && b.server !== 'vidnest') return -1;
+    if (b.server === 'vidnest' && a.server !== 'vidnest') return 1;
+    return 0;
+  });
+
+  const filtered = [...nativeStreams, ...cleanMirrors];
+  return filtered.length > 0 ? filtered : sources;
+}
+
 
 

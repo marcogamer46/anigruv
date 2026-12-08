@@ -115,6 +115,7 @@ export interface AppSettings {
   quality: QualityPref;
   autoSkipIntro: boolean;
   autoNextEpisode: boolean;
+  adBlockEnabled: boolean;
   streamServerUrl: string;
 }
 

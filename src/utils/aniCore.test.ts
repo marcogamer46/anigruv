@@ -6,6 +6,7 @@ import {
   buildStaticEmbedSources,
   clampSeekTime,
   cleanCueText,
+  filterStreamSourcesForAdBlock,
   formatCountdownSeconds,
   formatPlayerTime,
   getActiveSkipInterval,
@@ -197,6 +198,33 @@ test('buildStaticEmbedSources prioritizes VidLink, VidSrc, and VidRock ahead of 
   assert.equal(fallbackOnly.length, 1);
   assert.equal(fallbackOnly[0].server, 'vidnest');
   assert.equal(fallbackOnly[0].isEmbed, true);
+});
+
+test('filterStreamSourcesForAdBlock hides popup-ad mirrors and prioritizes VidNest when enabled', () => {
+  const sources = buildStaticEmbedSources({
+    anilistId: 154587,
+    episode: 1,
+    mode: 'sub',
+    format: 'TV',
+    mapping: { tmdbId: 209867, mediaType: 'TV', seasonNumber: 1, episodeNumber: 1 },
+  });
+
+  const unfiltered = filterStreamSourcesForAdBlock(sources, false);
+  assert.deepEqual(
+    unfiltered.map((s) => s.server),
+    ['vidlink', 'vidsrc', 'vidrock', 'vidnest']
+  );
+
+  const filtered = filterStreamSourcesForAdBlock(sources, true);
+  assert.deepEqual(
+    filtered.map((s) => s.server),
+    ['vidnest', 'vidlink']
+  );
+
+  const hlsSources: StreamSource[] = [
+    { quality: '1080p', server: 'gogo', url: 'https://x/1080.m3u8', referer: '', origin: '', isHls: true },
+  ];
+  assert.equal(filterStreamSourcesForAdBlock(hlsSources, true).length, 1);
 });
 
 

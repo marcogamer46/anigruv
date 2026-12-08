@@ -132,6 +132,28 @@ export function SettingsView({ theme, onToggleTheme, settings, onUpdateSettings 
             {settings.autoNextEpisode ? 'Enabled' : 'Disabled'}
           </button>
         </div>
+
+        <div className="p-5 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-[var(--gb-fg0)]">Player AdBlock Shield</h2>
+            <p className="text-xs text-[var(--gb-fg3)] mt-0.5">
+              Blocks popup-heavy players (VidSrc, VidRock), prioritizes ad-free VidNest, and suppresses page popups
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={settings.adBlockEnabled}
+            onClick={() => onUpdateSettings({ adBlockEnabled: !settings.adBlockEnabled })}
+            className={`px-4 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+              settings.adBlockEnabled
+                ? 'border-[var(--gb-green)] bg-[var(--gb-green)]/20 text-[var(--gb-green)]'
+                : 'border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg3)]'
+            }`}
+          >
+            {settings.adBlockEnabled ? 'Enabled' : 'Disabled'}
+          </button>
+        </div>
       </div>
 
       {/* Optional Remote Stream Server (for static GitHub Pages deployments) */}

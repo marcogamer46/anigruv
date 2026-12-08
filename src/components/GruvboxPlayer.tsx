@@ -12,6 +12,8 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  ShieldCheck,
+  ShieldOff,
   Subtitles,
   Volume2,
   VolumeX,
@@ -33,6 +35,7 @@ import {
 import {
   clampSeekTime,
   cleanCueText,
+  filterStreamSourcesForAdBlock,
   formatPlayerTime,
   getActiveSkipInterval,
   selectStreamQuality,
@@ -48,9 +51,11 @@ interface GruvboxPlayerProps {
   initialTime?: number;
   autoSkipIntro: boolean;
   autoNextEpisode: boolean;
+  adBlockEnabled: boolean;
   onChangeEpisode: (ep: number) => void;
   onChangeMode: (mode: AudioMode) => void;
   onChangeQuality: (quality: QualityPref) => void;
+  onToggleAdBlock: () => void;
   onSaveProgress: (episode: number, progressSeconds: number, durationSeconds: number) => void;
   onBack: () => void;
 }
@@ -66,9 +71,11 @@ export function GruvboxPlayer({
   initialTime = 0,
   autoSkipIntro,
   autoNextEpisode,
+  adBlockEnabled,
   onChangeEpisode,
   onChangeMode,
   onChangeQuality,
+  onToggleAdBlock,
   onSaveProgress,
   onBack,
 }: GruvboxPlayerProps) {
@@ -103,6 +110,23 @@ export function GruvboxPlayer({
   const lastSavedBucketRef = useRef<number>(-1);
   const restoredInitialRef = useRef<boolean>(false);
   const autoSkippedKeysRef = useRef<Set<string>>(new Set());
+  const adBlockRef = useRef<boolean>(adBlockEnabled);
+  adBlockRef.current = adBlockEnabled;
+
+  const visibleSources = useMemo(
+    () => filterStreamSourcesForAdBlock(resolution?.sources ?? [], adBlockEnabled),
+    [resolution?.sources, adBlockEnabled]
+  );
+
+  // Guard parent window.open when AdBlock shield is active while watching
+  useEffect(() => {
+    if (!adBlockEnabled || typeof window === 'undefined') return;
+    const originalOpen = window.open;
+    window.open = (() => null) as typeof window.open;
+    return () => {
+      window.open = originalOpen;
+    };
+  }, [adBlockEnabled]);
 
   const activeSkip = useMemo(
     () => getActiveSkipInterval(skipIntervals, currentTime),
@@ -146,9 +170,11 @@ export function GruvboxPlayer({
         setSkipIntervals(mergedSkips);
 
         if (streamRes.ok && streamRes.selected) {
-          const picked = streamRes.selected.isEmbed
-            ? streamRes.selected
-            : selectStreamQuality(streamRes.sources, quality) || streamRes.selected;
+          const pool = filterStreamSourcesForAdBlock(streamRes.sources, adBlockRef.current);
+          const first = pool[0] || streamRes.selected;
+          const picked = first.isEmbed
+            ? first
+            : selectStreamQuality(pool, quality) || first;
           setActiveSource(picked);
           setSelectedSubUrl(picked.subtitleUrl || '');
           setStreamError(null);
@@ -172,6 +198,18 @@ export function GruvboxPlayer({
     };
   }, [anime.id, anime.displayTitle, anime.title.romaji, anime.malId, anime.miruroId, anime.format, episode, mode, quality, reloadNonce]);
 
+  const handleToggleAdBlockSwitch = useCallback(() => {
+    const nextEnabled = !adBlockEnabled;
+    onToggleAdBlock();
+    if (resolution?.sources?.length && activeSource?.isEmbed) {
+      const nextPool = filterStreamSourcesForAdBlock(resolution.sources, nextEnabled);
+      if (nextPool.length > 0) {
+        setUseTrailerView(false);
+        setActiveSource(nextPool[0]);
+      }
+    }
+  }, [adBlockEnabled, onToggleAdBlock, resolution?.sources, activeSource?.isEmbed]);
+
   const handleLoadMirrors = useCallback(async () => {
     setLoadingStream(true);
     setStreamError(null);
@@ -184,8 +222,9 @@ export function GruvboxPlayer({
         format: anime.format,
       });
       if (mirrorRes.ok && mirrorRes.selected) {
+        const pool = filterStreamSourcesForAdBlock(mirrorRes.sources, adBlockRef.current);
         setResolution(mirrorRes);
-        setActiveSource(mirrorRes.selected);
+        setActiveSource(pool[0] || mirrorRes.selected);
       } else {
         setStreamError(mirrorRes.message || 'No web mirrors available.');
       }
@@ -901,10 +940,35 @@ export function GruvboxPlayer({
                 ))}
               </div>
 
-              {activeSource?.isEmbed && resolution?.sources?.length ? (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={adBlockEnabled}
+                aria-label="Toggle player AdBlock shield"
+                title={
+                  adBlockEnabled
+                    ? 'AdBlock On: Hides popup-heavy mirrors (VidSrc, VidRock) and prioritizes ad-free VidNest'
+                    : 'AdBlock Off: Enable to block popup-heavy players'
+                }
+                onClick={handleToggleAdBlockSwitch}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  adBlockEnabled
+                    ? 'border-[var(--gb-green)] bg-[var(--gb-green)]/15 text-[var(--gb-green)]'
+                    : 'border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg3)] hover:text-[var(--gb-fg0)]'
+                }`}
+              >
+                {adBlockEnabled ? (
+                  <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <ShieldOff className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>{adBlockEnabled ? 'AdBlock On' : 'AdBlock Off'}</span>
+              </button>
+
+              {activeSource?.isEmbed && visibleSources.length > 0 ? (
                 <div role="group" aria-label="Stream server mirror" className="inline-flex flex-wrap items-center gap-1.5">
                   <span className="text-xs text-[var(--gb-fg3)] mr-1">Server</span>
-                  {resolution.sources.map((src) => {
+                  {visibleSources.map((src) => {
                     const selected = activeSource.server === src.server;
                     return (
                       <button
@@ -924,11 +988,13 @@ export function GruvboxPlayer({
                       </button>
                     );
                   })}
-                  {resolution.sources.length > 1 && (
-                    <span className="text-[11px] text-[var(--gb-fg4)] ml-1">
-                      Switch server if mirror fails
-                    </span>
-                  )}
+                  <span className="text-[11px] text-[var(--gb-fg4)] ml-1">
+                    {adBlockEnabled
+                      ? 'Popup-ad players hidden'
+                      : visibleSources.length > 1
+                        ? 'Switch server if mirror fails'
+                        : ''}
+                  </span>
                 </div>
               ) : (
                 <label className="inline-flex items-center gap-2 text-xs text-[var(--gb-fg3)]">
