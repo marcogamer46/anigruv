@@ -11,10 +11,14 @@ import type {
   StreamResolution,
 } from '../types/anime';
 import {
+  buildStaticEmbedSources,
   parseAniSkipIntervals,
   parseSmartSearchQuery,
   rankAnimeSearchResults,
+  type StaticEmbedMapping,
 } from '../utils/aniCore';
+
+const aniZipCache = new Map<number, { tmdbId?: number | string | null; mediaType?: string | null; episodes?: Record<string, { seasonNumber?: number; episodeNumber?: number }> } | null>();
 
 const LOCAL_HISTORY_KEY = 'anigruv-history-v1';
 const SETTINGS_KEY = 'anigruv-settings-v1';
@@ -130,7 +134,8 @@ export function getConfiguredStreamServer(): string {
 
 export function isStaticHosting(): boolean {
   if (typeof window === 'undefined') return false;
-  return window.location.hostname.endsWith('.github.io') && !getConfiguredStreamServer();
+  if (getConfiguredStreamServer()) return false;
+  return window.location.hostname.endsWith('.github.io') || import.meta.env.BASE_URL !== '/';
 }
 
 function getApiBase(): string {
@@ -325,7 +330,75 @@ export async function fetchAnimeDetail(id: number): Promise<{ anime: AnimeItem; 
   return { anime, episodeNumbers };
 }
 
+export async function resolveStaticMirrors(params: {
+  anilistId?: number;
+  episode: number;
+  mode: AudioMode;
+  format?: string | null;
+}): Promise<StreamResolution> {
+  if (!params.anilistId) {
+    return {
+      ok: false,
+      message: 'Missing anime identifier for web stream mirrors.',
+      sources: [],
+      selected: null,
+    };
+  }
+
+  let mapping: StaticEmbedMapping | null = null;
+  try {
+    let cached = aniZipCache.get(params.anilistId);
+    if (cached === undefined) {
+      const res = await fetch(`https://api.ani.zip/mappings?anilist_id=${params.anilistId}`, {
+        signal: AbortSignal.timeout(4500),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          mappings?: { themoviedb_id?: number | string; type?: string };
+          episodes?: Record<string, { seasonNumber?: number; episodeNumber?: number }>;
+        };
+        cached = {
+          tmdbId: json.mappings?.themoviedb_id ?? null,
+          mediaType: json.mappings?.type ?? null,
+          episodes: json.episodes,
+        };
+      } else {
+        cached = null;
+      }
+      aniZipCache.set(params.anilistId, cached);
+    }
+
+    if (cached?.tmdbId) {
+      const epMeta = cached.episodes?.[String(params.episode)];
+      mapping = {
+        tmdbId: cached.tmdbId,
+        mediaType: cached.mediaType ?? null,
+        seasonNumber: epMeta?.seasonNumber ?? null,
+        episodeNumber: epMeta?.episodeNumber ?? params.episode,
+      };
+    }
+  } catch {
+    mapping = null;
+  }
+
+  const sources = buildStaticEmbedSources({
+    anilistId: params.anilistId,
+    episode: params.episode,
+    mode: params.mode,
+    format: params.format,
+    mapping,
+  });
+
+  return {
+    ok: true,
+    sources,
+    selected: sources[0],
+  };
+}
+
 export async function resolveStream(params: {
+  anilistId?: number;
+  format?: string | null;
   title: string;
   romaji?: string;
   episode: number;
@@ -334,13 +407,12 @@ export async function resolveStream(params: {
   miruroId?: string | null;
 }): Promise<StreamResolution> {
   if (isStaticHosting()) {
-    return {
-      ok: false,
-      message:
-        'Static GitHub Pages hosting cannot run the stream proxy directly. Watch the official trailer below, or set an AniGruv Stream Server URL in Settings.',
-      sources: [],
-      selected: null,
-    };
+    return resolveStaticMirrors({
+      anilistId: params.anilistId,
+      episode: params.episode,
+      mode: params.mode,
+      format: params.format,
+    });
   }
 
   const qs = new URLSearchParams({
@@ -351,9 +423,25 @@ export async function resolveStream(params: {
   });
   if (params.romaji) qs.set('romaji', params.romaji);
   if (params.miruroId) qs.set('miruroId', params.miruroId);
-  const res = await fetch(`${getApiBase()}/api/stream?${qs.toString()}`);
-  if (!res.ok) throw new Error('Stream resolution failed');
-  return (await res.json()) as StreamResolution;
+
+  try {
+    const res = await fetch(`${getApiBase()}/api/stream?${qs.toString()}`);
+    if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+      return (await res.json()) as StreamResolution;
+    }
+    if (res.headers.get('content-type')?.includes('application/json')) {
+      return (await res.json()) as StreamResolution;
+    }
+  } catch {
+    // static hosting or unreachable proxy -> fall back to built-in web mirrors
+  }
+
+  return resolveStaticMirrors({
+    anilistId: params.anilistId,
+    episode: params.episode,
+    mode: params.mode,
+    format: params.format,
+  });
 }
 
 export async function fetchAniSkip(malId: number | null, episode: number): Promise<SkipInterval[]> {
@@ -372,13 +460,70 @@ export async function fetchAniSkip(malId: number | null, episode: number): Promi
 }
 
 export async function fetchSchedule(query = ''): Promise<ScheduleItem[]> {
-  if (isStaticHosting()) return [];
+  if (!isStaticHosting()) {
+    try {
+      const qs = query ? `?q=${encodeURIComponent(query)}` : '';
+      const res = await fetch(`${getApiBase()}/api/schedule${qs}`);
+      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        const data = (await res.json()) as { items: ScheduleItem[] };
+        return data.items || [];
+      }
+    } catch {
+      // fall through to AniList airingSchedules CORS query
+    }
+  }
+
   try {
-    const qs = query ? `?q=${encodeURIComponent(query)}` : '';
-    const res = await fetch(`${getApiBase()}/api/schedule${qs}`);
-    if (!res.ok || !res.headers.get('content-type')?.includes('application/json')) return [];
-    const data = (await res.json()) as { items: ScheduleItem[] };
-    return data.items || [];
+    const gql = `
+      query {
+        Page(page: 1, perPage: 36) {
+          airingSchedules(notYetAired: true, sort: TIME) {
+            episode
+            airingAt
+            media {
+              id
+              isAdult
+              title { english romaji }
+              status
+              seasonYear
+            }
+          }
+        }
+      }
+    `;
+    const data = (await queryAniListDirect(gql, {})) as {
+      Page: {
+        airingSchedules: Array<{
+          episode: number;
+          airingAt: number;
+          media?: {
+            id: number;
+            isAdult?: boolean;
+            title: { english: string | null; romaji: string };
+            status: string;
+            seasonYear: number | null;
+          };
+        }>;
+      };
+    };
+    const needle = query.trim().toLowerCase();
+    return (data.Page.airingSchedules || [])
+      .filter((row) => row.media && !row.media.isAdult)
+      .filter((row) => {
+        if (!needle) return true;
+        const eng = (row.media?.title.english || '').toLowerCase();
+        const rom = (row.media?.title.romaji || '').toLowerCase();
+        return eng.includes(needle) || rom.includes(needle);
+      })
+      .map((row) => ({
+        id: String(row.media!.id),
+        title: row.media!.title.english || row.media!.title.romaji,
+        route: '',
+        status: row.media!.status,
+        year: row.media!.seasonYear,
+        nextSubEpisode: row.episode,
+        nextSubTime: new Date(row.airingAt * 1000).toISOString(),
+      }));
   } catch {
     return [];
   }

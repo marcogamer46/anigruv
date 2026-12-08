@@ -146,7 +146,7 @@ export function SettingsView({ theme, onToggleTheme, settings, onUpdateSettings 
           </h2>
         </div>
         <p className="text-sm text-[var(--gb-fg2)] leading-relaxed">
-          When browsing on static GitHub Pages, leave blank to use same-origin mode or enter your deployed AniGruv Express server URL for episode streaming.
+          On static GitHub Pages, episodes play automatically via built-in web streaming mirrors. Enter an AniGruv Express server URL here if you want native HLS playback with custom shadow subtitles and AniSkip.
         </p>
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <label htmlFor="stream-server-input" className="sr-only">

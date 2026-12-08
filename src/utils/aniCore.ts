@@ -476,4 +476,107 @@ export function buildPaginationItems(currentPage: number, lastPage: number): Pag
   return items;
 }
 
+export interface StaticEmbedMapping {
+  tmdbId?: number | string | null;
+  mediaType?: string | null;
+  seasonNumber?: number | null;
+  episodeNumber?: number | null;
+}
+
+/**
+ * Generates direct iframe embed stream sources for static hosting (e.g. GitHub Pages)
+ * where a server-side HLS proxy is unavailable.
+ */
+export function buildStaticEmbedSources(params: {
+  anilistId: number;
+  episode: number;
+  mode: AudioMode;
+  format?: string | null;
+  mapping?: StaticEmbedMapping | null;
+}): StreamSource[] {
+  const { anilistId, episode, mode, format, mapping } = params;
+  const sources: StreamSource[] = [
+    {
+      quality: 'VidNest',
+      server: 'vidnest',
+      url: `https://vidnest.fun/anime/${anilistId}/${episode}/${mode}?accent=fe8019`,
+      referer: '',
+      origin: '',
+      isHls: false,
+      isEmbed: true,
+    },
+  ];
+
+  const tmdbId = mapping?.tmdbId != null ? Number(mapping.tmdbId) : NaN;
+  if (Number.isFinite(tmdbId) && tmdbId > 0) {
+    const isMovie = format === 'MOVIE' || mapping?.mediaType === 'MOVIE';
+    if (isMovie) {
+      sources.push(
+        {
+          quality: 'VidSrc',
+          server: 'vidsrc',
+          url: `https://vidsrc.to/embed/movie/${tmdbId}`,
+          referer: '',
+          origin: '',
+          isHls: false,
+          isEmbed: true,
+        },
+        {
+          quality: 'VidRock',
+          server: 'vidrock',
+          url: `https://vidrock.net/movie/${tmdbId}`,
+          referer: '',
+          origin: '',
+          isHls: false,
+          isEmbed: true,
+        },
+        {
+          quality: 'VidZee',
+          server: 'vidzee',
+          url: `https://player.vidzee.wtf/embed/movie/${tmdbId}`,
+          referer: '',
+          origin: '',
+          isHls: false,
+          isEmbed: true,
+        }
+      );
+    } else {
+      const season = Math.max(1, mapping?.seasonNumber ?? 1);
+      const epNum = Math.max(1, mapping?.episodeNumber ?? episode);
+      sources.push(
+        {
+          quality: 'VidSrc',
+          server: 'vidsrc',
+          url: `https://vidsrc.to/embed/tv/${tmdbId}/${season}/${epNum}`,
+          referer: '',
+          origin: '',
+          isHls: false,
+          isEmbed: true,
+        },
+        {
+          quality: 'VidRock',
+          server: 'vidrock',
+          url: `https://vidrock.net/tv/${tmdbId}/${season}/${epNum}`,
+          referer: '',
+          origin: '',
+          isHls: false,
+          isEmbed: true,
+        },
+        {
+          quality: 'VidZee',
+          server: 'vidzee',
+          url: `https://player.vidzee.wtf/embed/tv/${tmdbId}/${season}/${epNum}`,
+          referer: '',
+          origin: '',
+          isHls: false,
+          isEmbed: true,
+        }
+      );
+    }
+  }
+
+  return sources;
+}
+
+
 

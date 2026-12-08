@@ -326,7 +326,7 @@ export default function App() {
             onBack={() => setPlayingSession(null)}
           />
         ) : activeView === 'discover' ? (
-          <section aria-label="Anime catalog" className="max-w-[1440px] mx-auto px-4 sm:px-6 py-8 space-y-6">
+          <section aria-label="Anime catalog" className="max-w-[1680px] mx-auto px-4 sm:px-6 py-8 space-y-6">
             {/* Search & Filter Toolbar */}
             <div className="space-y-4 border-b border-[var(--gb-border)] pb-5">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -521,116 +521,130 @@ export default function App() {
               </div>
             </div>
 
-            {/* Catalog Grid */}
-            {loadingCatalog ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-                {Array.from({ length: 12 }).map((_, i) => (
-                  <div
-                    key={i}
-                    className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)] aspect-[3/4] animate-pulse"
-                  />
-                ))}
+            {/* Catalog Layout with Quiet Side Rails */}
+            <div className="flex items-start gap-5">
+              <div className="hidden xl:block w-44 shrink-0 sticky top-24">
+                <AdSlot placement="left-rail" variant="rail" />
               </div>
-            ) : catalogError ? (
-              <div className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)] p-8 text-center space-y-3">
-                <p className="text-sm text-[var(--gb-red)]">{catalogError}</p>
-                <button
-                  type="button"
-                  onClick={() => setCatalogRetryNonce((n) => n + 1)}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7] cursor-pointer"
-                >
-                  Retry
-                </button>
-              </div>
-            ) : items.length === 0 ? (
-              <div className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)] p-10 text-center space-y-3">
-                <h2 className="font-display text-lg font-semibold text-[var(--gb-fg0)]">No matching anime found</h2>
-                <p className="text-sm text-[var(--gb-fg3)]">Try another title, alias (like jjk or aot), or reset your filters.</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleClearSearch();
-                    setActiveFilterId('all');
-                  }}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7] cursor-pointer"
-                >
-                  Reset Search
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-8">
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-                  {items.map((anime) => (
-                    <AnimeCard
-                      key={anime.id}
-                      anime={anime}
-                      onOpen={setSelectedSeries}
-                      onQuickPlay={(a) => handlePlayEpisode(a, historyMap.get(a.id) ?? 1)}
-                    />
-                  ))}
-                </div>
 
-                {/* Numbered Pagination & Previous / Next Arrows */}
-                {(page > 1 || pageInfo.hasNextPage || pageInfo.lastPage > 1) && (
-                  <nav
-                    aria-label="Catalog pages"
-                    className="flex flex-wrap items-center justify-center gap-1.5 pt-2"
-                  >
+              <div className="flex-1 min-w-0">
+                {loadingCatalog ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-4">
+                    {Array.from({ length: 12 }).map((_, i) => (
+                      <div
+                        key={i}
+                        className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)] aspect-[3/4] animate-pulse"
+                      />
+                    ))}
+                  </div>
+                ) : catalogError ? (
+                  <div className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)] p-8 text-center space-y-3">
+                    <p className="text-sm text-[var(--gb-red)]">{catalogError}</p>
                     <button
                       type="button"
-                      disabled={page <= 1}
-                      onClick={() => handlePageChange(page - 1)}
-                      aria-label="Previous page"
-                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg0)] hover:bg-[var(--gb-bg2)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      onClick={() => setCatalogRetryNonce((n) => n + 1)}
+                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7] cursor-pointer"
                     >
-                      <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span className="hidden sm:inline">Prev</span>
+                      Retry
                     </button>
+                  </div>
+                ) : items.length === 0 ? (
+                  <div className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)] p-10 text-center space-y-3">
+                    <h2 className="font-display text-lg font-semibold text-[var(--gb-fg0)]">No matching anime found</h2>
+                    <p className="text-sm text-[var(--gb-fg3)]">Try another title, alias (like jjk or aot), or reset your filters.</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleClearSearch();
+                        setActiveFilterId('all');
+                      }}
+                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7] cursor-pointer"
+                    >
+                      Reset Search
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-8">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 gap-4">
+                      {items.map((anime) => (
+                        <AnimeCard
+                          key={anime.id}
+                          anime={anime}
+                          onOpen={setSelectedSeries}
+                          onQuickPlay={(a) => handlePlayEpisode(a, historyMap.get(a.id) ?? 1)}
+                        />
+                      ))}
+                    </div>
 
-                    {buildPaginationItems(page, pageInfo.lastPage).map((token, idx) =>
-                      token === 'ellipsis' ? (
-                        <span
-                          key={`ellipsis-${idx}`}
-                          aria-hidden="true"
-                          className="px-2 py-2 text-xs font-mono text-[var(--gb-fg4)] select-none"
-                        >
-                          …
-                        </span>
-                      ) : (
+                    {/* Numbered Pagination & Previous / Next Arrows */}
+                    {(page > 1 || pageInfo.hasNextPage || pageInfo.lastPage > 1) && (
+                      <nav
+                        aria-label="Catalog pages"
+                        className="flex flex-wrap items-center justify-center gap-1.5 pt-2"
+                      >
                         <button
-                          key={token}
                           type="button"
-                          onClick={() => handlePageChange(token)}
-                          aria-current={token === page ? 'page' : undefined}
-                          aria-label={`Page ${token}`}
-                          className={`min-w-9 px-2.5 py-2 text-xs font-semibold tabular-nums rounded-lg border transition-colors cursor-pointer ${
-                            token === page
-                              ? 'border-[var(--gb-orange-bright)] bg-[var(--gb-orange-bright)] text-[#fbf1c7]'
-                              : 'border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg2)] hover:text-[var(--gb-fg0)] hover:bg-[var(--gb-bg2)]'
-                          }`}
+                          disabled={page <= 1}
+                          onClick={() => handlePageChange(page - 1)}
+                          aria-label="Previous page"
+                          className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg0)] hover:bg-[var(--gb-bg2)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                         >
-                          {token}
+                          <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span className="hidden sm:inline">Prev</span>
                         </button>
-                      )
+
+                        {buildPaginationItems(page, pageInfo.lastPage).map((token, idx) =>
+                          token === 'ellipsis' ? (
+                            <span
+                              key={`ellipsis-${idx}`}
+                              aria-hidden="true"
+                              className="px-2 py-2 text-xs font-mono text-[var(--gb-fg4)] select-none"
+                            >
+                              …
+                            </span>
+                          ) : (
+                            <button
+                              key={token}
+                              type="button"
+                              onClick={() => handlePageChange(token)}
+                              aria-current={token === page ? 'page' : undefined}
+                              aria-label={`Page ${token}`}
+                              className={`min-w-9 px-2.5 py-2 text-xs font-semibold tabular-nums rounded-lg border transition-colors cursor-pointer ${
+                                token === page
+                                  ? 'border-[var(--gb-orange-bright)] bg-[var(--gb-orange-bright)] text-[#fbf1c7]'
+                                  : 'border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg2)] hover:text-[var(--gb-fg0)] hover:bg-[var(--gb-bg2)]'
+                              }`}
+                            >
+                              {token}
+                            </button>
+                          )
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={!pageInfo.hasNextPage}
+                          onClick={() => handlePageChange(page + 1)}
+                          aria-label="Next page"
+                          className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg0)] hover:bg-[var(--gb-bg2)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        >
+                          <span className="hidden sm:inline">Next</span>
+                          <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </nav>
                     )}
 
-                    <button
-                      type="button"
-                      disabled={!pageInfo.hasNextPage}
-                      onClick={() => handlePageChange(page + 1)}
-                      aria-label="Next page"
-                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg0)] hover:bg-[var(--gb-bg2)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                    >
-                      <span className="hidden sm:inline">Next</span>
-                      <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                  </nav>
+                    {/* Compact bottom bar shown only on screens where side rails are hidden */}
+                    <div className="xl:hidden">
+                      <AdSlot placement="catalog-footer" variant="bar" />
+                    </div>
+                  </div>
                 )}
-
-                {/* Unobtrusive bottom-of-grid Adsterra placement */}
-                <AdSlot placement="catalog-footer" />
               </div>
-            )}
+
+              <div className="hidden xl:block w-44 shrink-0 sticky top-24">
+                <AdSlot placement="right-rail" variant="rail" />
+              </div>
+            </div>
           </section>
         ) : activeView === 'history' ? (
           <HistoryView

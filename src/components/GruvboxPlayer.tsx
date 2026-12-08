@@ -27,6 +27,7 @@ import type {
 import {
   fetchAniSkip,
   getHlsProxyBaseUrl,
+  resolveStaticMirrors,
   resolveStream,
 } from '../services/api';
 import {
@@ -123,6 +124,8 @@ export function GruvboxPlayer({
 
     Promise.all([
       resolveStream({
+        anilistId: anime.id,
+        format: anime.format,
         title: anime.displayTitle,
         romaji: anime.title.romaji,
         episode,
@@ -143,7 +146,9 @@ export function GruvboxPlayer({
         setSkipIntervals(mergedSkips);
 
         if (streamRes.ok && streamRes.selected) {
-          const picked = selectStreamQuality(streamRes.sources, quality) || streamRes.selected;
+          const picked = streamRes.selected.isEmbed
+            ? streamRes.selected
+            : selectStreamQuality(streamRes.sources, quality) || streamRes.selected;
           setActiveSource(picked);
           setSelectedSubUrl(picked.subtitleUrl || '');
           setStreamError(null);
@@ -165,7 +170,29 @@ export function GruvboxPlayer({
     return () => {
       cancelled = true;
     };
-  }, [anime.id, anime.displayTitle, anime.title.romaji, anime.malId, anime.miruroId, episode, mode, quality, reloadNonce]);
+  }, [anime.id, anime.displayTitle, anime.title.romaji, anime.malId, anime.miruroId, anime.format, episode, mode, quality, reloadNonce]);
+
+  const handleLoadMirrors = useCallback(async () => {
+    setLoadingStream(true);
+    setStreamError(null);
+    setUseTrailerView(false);
+    try {
+      const mirrorRes = await resolveStaticMirrors({
+        anilistId: anime.id,
+        episode,
+        mode,
+        format: anime.format,
+      });
+      if (mirrorRes.ok && mirrorRes.selected) {
+        setResolution(mirrorRes);
+        setActiveSource(mirrorRes.selected);
+      } else {
+        setStreamError(mirrorRes.message || 'No web mirrors available.');
+      }
+    } finally {
+      setLoadingStream(false);
+    }
+  }, [anime.format, anime.id, episode, mode]);
 
   // Switch quality variant directly if sources already loaded
   const handleSelectQuality = (nextQuality: QualityPref) => {
@@ -179,7 +206,7 @@ export function GruvboxPlayer({
   // Wire Hls.js or native video playback when activeSource changes
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !activeSource) return;
+    if (!video || !activeSource || activeSource.isEmbed) return;
 
     if (hlsRef.current) {
       hlsRef.current.destroy();
@@ -514,6 +541,15 @@ export function GruvboxPlayer({
                 allow="autoplay; encrypted-media; fullscreen"
                 allowFullScreen
               />
+            ) : activeSource?.isEmbed ? (
+              <iframe
+                key={activeSource.url}
+                title={`${anime.displayTitle} Episode ${episode} (${activeSource.quality})`}
+                src={activeSource.url}
+                className="w-full h-full border-0 bg-black"
+                allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+                referrerPolicy="no-referrer"
+              />
             ) : activeSource ? (
               <>
                 <video
@@ -816,6 +852,14 @@ export function GruvboxPlayer({
                       >
                         <span>Try {mode === 'sub' ? 'DUB' : 'SUB'}</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={handleLoadMirrors}
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border border-[#665c54] bg-[#282828] text-[#fe8019] hover:bg-[#3c3836] transition-colors cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>Try Web Mirrors</span>
+                      </button>
                       {anime.trailerUrl && (
                         <button
                           type="button"
@@ -833,7 +877,7 @@ export function GruvboxPlayer({
             )}
           </div>
 
-          {/* Stream Bar: Sub/Dub, Quality, Subtitle Track, AniSkip Summary */}
+          {/* Stream Bar: Sub/Dub, Mirror or Quality, Subtitle Track, AniSkip Summary */}
           <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)]">
             <div className="flex flex-wrap items-center gap-3">
               <div role="group" aria-label="Audio track" className="inline-flex p-1 rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)]">
@@ -841,7 +885,10 @@ export function GruvboxPlayer({
                   <button
                     key={item}
                     type="button"
-                    onClick={() => onChangeMode(item)}
+                    onClick={() => {
+                      setUseTrailerView(false);
+                      onChangeMode(item);
+                    }}
                     className={`px-3 py-1 text-xs font-semibold uppercase rounded-md transition-colors cursor-pointer ${
                       mode === item
                         ? 'bg-[var(--gb-bg1)] text-[var(--gb-orange)]'
@@ -853,23 +900,49 @@ export function GruvboxPlayer({
                 ))}
               </div>
 
-              <label className="inline-flex items-center gap-2 text-xs text-[var(--gb-fg3)]">
-                <span>Quality</span>
-                <select
-                  aria-label="Stream quality"
-                  value={activeSource?.quality || quality}
-                  onChange={(e) => handleSelectQuality(e.target.value as QualityPref)}
-                  className="px-2.5 py-1.5 rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg0)] text-xs font-mono cursor-pointer"
-                >
-                  {availableQualities.map((q) => (
-                    <option key={q} value={q}>
-                      {q}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {activeSource?.isEmbed && resolution?.sources?.length ? (
+                <div role="group" aria-label="Stream server mirror" className="inline-flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-[var(--gb-fg3)] mr-1">Server</span>
+                  {resolution.sources.map((src) => {
+                    const selected = activeSource.server === src.server;
+                    return (
+                      <button
+                        key={src.server}
+                        type="button"
+                        onClick={() => {
+                          setUseTrailerView(false);
+                          setActiveSource(src);
+                        }}
+                        className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                          selected
+                            ? 'border-[var(--gb-orange)] bg-[var(--gb-orange-bright)] text-[#fbf1c7]'
+                            : 'border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg2)] hover:text-[var(--gb-fg0)]'
+                        }`}
+                      >
+                        {src.quality}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <label className="inline-flex items-center gap-2 text-xs text-[var(--gb-fg3)]">
+                  <span>Quality</span>
+                  <select
+                    aria-label="Stream quality"
+                    value={activeSource?.quality || quality}
+                    onChange={(e) => handleSelectQuality(e.target.value as QualityPref)}
+                    className="px-2.5 py-1.5 rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg0)] text-xs font-mono cursor-pointer"
+                  >
+                    {availableQualities.map((q) => (
+                      <option key={q} value={q}>
+                        {q}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
-              {availableSubtitles.length > 0 && (
+              {!activeSource?.isEmbed && availableSubtitles.length > 0 && (
                 <label className="inline-flex items-center gap-2 text-xs text-[var(--gb-fg3)]">
                   <Subtitles className="w-3.5 h-3.5 text-[var(--gb-aqua)]" aria-hidden="true" />
                   <select
@@ -888,7 +961,7 @@ export function GruvboxPlayer({
                 </label>
               )}
 
-              {skipIntervals.length > 0 && (
+              {!activeSource?.isEmbed && skipIntervals.length > 0 && (
                 <span className="text-xs font-mono text-[var(--gb-yellow)] tabular-nums">
                   Skip markers:{' '}
                   {skipIntervals
@@ -900,44 +973,55 @@ export function GruvboxPlayer({
                 </span>
               )}
             </div>
+
+            {anime.trailerUrl && (
+              <button
+                type="button"
+                onClick={() => setUseTrailerView((prev) => !prev)}
+                className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg2)] hover:text-[var(--gb-fg0)] cursor-pointer"
+              >
+                {useTrailerView ? 'Back to Episode' : 'Trailer'}
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Right Episode Rail */}
-        <aside className="lg:col-span-3 rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)] p-4">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="font-display text-sm font-semibold text-[var(--gb-fg0)]">
-              Episodes
-            </h2>
-            <span className="text-xs font-mono text-[var(--gb-fg4)] tabular-nums">
-              {episode}/{totalEpisodes}
-            </span>
-          </div>
-          <div className="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-3 gap-2 max-h-[420px] overflow-y-auto pr-1">
-            {Array.from({ length: Math.min(totalEpisodes, 300) }, (_, i) => i + 1).map((ep) => {
-              const active = ep === episode;
-              return (
-                <button
-                  key={ep}
-                  type="button"
-                  onClick={() => onChangeEpisode(ep)}
-                  aria-current={active ? 'true' : undefined}
-                  className={`h-9 rounded-lg border font-mono text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
-                    active
-                      ? 'border-[var(--gb-orange)] bg-[var(--gb-orange-bright)] text-[#fbf1c7]'
-                      : 'border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg1)] hover:border-[var(--gb-orange)]'
-                  }`}
-                >
-                  {ep}
-                </button>
-              );
-            })}
-          </div>
-        </aside>
-      </div>
+        {/* Right Episode Rail + Quiet Side Partner Card */}
+        <div className="lg:col-span-3 space-y-4">
+          <aside className="rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg1)] p-4">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-display text-sm font-semibold text-[var(--gb-fg0)]">
+                Episodes
+              </h2>
+              <span className="text-xs font-mono text-[var(--gb-fg4)] tabular-nums">
+                {episode}/{totalEpisodes}
+              </span>
+            </div>
+            <div className="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-3 gap-2 max-h-[420px] overflow-y-auto pr-1">
+              {Array.from({ length: Math.min(totalEpisodes, 300) }, (_, i) => i + 1).map((ep) => {
+                const active = ep === episode;
+                return (
+                  <button
+                    key={ep}
+                    type="button"
+                    onClick={() => onChangeEpisode(ep)}
+                    aria-current={active ? 'true' : undefined}
+                    className={`h-9 rounded-lg border font-mono text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[var(--gb-orange)] bg-[var(--gb-orange-bright)] text-[#fbf1c7]'
+                        : 'border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg1)] hover:border-[var(--gb-orange)]'
+                    }`}
+                  >
+                    {ep}
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
 
-      {/* Quiet below-player ad slot (zero overlay or playback interruption) */}
-      <AdSlot placement="player-below" />
+          <AdSlot placement="player-side" variant="compact" />
+        </div>
+      </div>
     </section>
   );
 }

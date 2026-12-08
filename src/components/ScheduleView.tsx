@@ -144,9 +144,9 @@ export function ScheduleView({ onOpenAnime }: ScheduleViewProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {scheduleRows.map((row) => (
+                  {scheduleRows.map((row, idx) => (
                     <tr
-                      key={row.id}
+                      key={`${row.id}-${row.nextSubEpisode ?? idx}`}
                       className="border-b border-[var(--gb-border-subtle)] last:border-b-0 hover:bg-[var(--gb-bg2)]/40 transition-colors"
                     >
                       <td className="py-3 px-4 font-medium text-[var(--gb-fg0)]">{row.title}</td>

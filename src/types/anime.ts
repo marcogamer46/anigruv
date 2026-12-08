@@ -51,6 +51,7 @@ export interface StreamSource {
   referer: string;
   origin: string;
   isHls: boolean;
+  isEmbed?: boolean;
   audioUrl?: string;
   subtitleUrl?: string;
   subtitles?: SubtitleTrack[];
