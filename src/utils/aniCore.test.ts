@@ -10,6 +10,7 @@ import {
   filterStreamSourcesForAdBlock,
   formatCountdownSeconds,
   formatPlayerTime,
+  formatRelationBadge,
   getActiveSkipInterval,
   isDownloadSupportedForSource,
   isSafeExternalHttpUrl,
@@ -20,8 +21,9 @@ import {
   rankAnimeSearchResults,
   selectStreamQuality,
   shouldBlockExternalAnchorClick,
+  sortAnimeSeasonChain,
 } from './aniCore';
-import type { StreamSource } from '../types/anime';
+import type { AnimeSeasonItem, StreamSource } from '../types/anime';
 
 test('parseM3u8Playlist parses variants, resolves relative URLs, and sorts descending', () => {
   const sample = [
@@ -364,5 +366,60 @@ test('shouldBlockExternalAnchorClick blocks external sites and _blank links whil
     false
   );
 });
+
+test('sortAnimeSeasonChain deduplicates, marks current season, and sorts chronologically', () => {
+  const makeSeason = (
+    id: number,
+    displayTitle: string,
+    relationType: string,
+    seasonYear: number | null,
+    season: string | null,
+    format = 'TV'
+  ): AnimeSeasonItem => ({
+    id,
+    malId: null,
+    title: { english: displayTitle, romaji: displayTitle },
+    displayTitle,
+    coverImage: '',
+    bannerImage: null,
+    description: '',
+    episodes: 12,
+    duration: 24,
+    status: 'FINISHED',
+    seasonYear,
+    season,
+    format,
+    averageScore: 85,
+    genres: ['Action'],
+    nextAiringEpisode: null,
+    trailerUrl: null,
+    trailerThumbnail: null,
+    relationType,
+  });
+
+  const unsorted = [
+    makeSeason(99147, 'Attack on Titan Season 3', 'SEQUEL', 2018, 'SUMMER'),
+    makeSeason(16498, 'Attack on Titan', 'PREQUEL', 2013, 'SPRING'),
+    makeSeason(20958, 'Attack on Titan Season 2', 'SEQUEL', 2017, 'SPRING'),
+    makeSeason(20958, 'Attack on Titan Season 2', 'SIDE_STORY', 2017, 'SPRING'),
+  ];
+
+  const sorted = sortAnimeSeasonChain(unsorted, 20958);
+  assert.deepEqual(
+    sorted.map((s) => [s.id, s.relationType]),
+    [
+      [16498, 'PREQUEL'],
+      [20958, 'CURRENT'],
+      [99147, 'SEQUEL'],
+    ]
+  );
+
+  assert.equal(formatRelationBadge('CURRENT', 'TV', true), 'Current');
+  assert.equal(formatRelationBadge('SEQUEL', 'TV', false), 'Sequel');
+  assert.equal(formatRelationBadge('SEQUEL', 'MOVIE', false), 'Sequel Movie');
+  assert.equal(formatRelationBadge('PREQUEL', 'TV', false), 'Prequel');
+  assert.equal(formatRelationBadge('SIDE_STORY', 'MOVIE', false), 'Movie');
+});
+
 
 

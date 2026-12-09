@@ -1,5 +1,6 @@
 import type {
   AnimeItem,
+  AnimeSeasonItem,
   AudioMode,
   CatalogPageResult,
   CatalogTab,
@@ -15,6 +16,7 @@ import {
   parseAniSkipIntervals,
   parseSmartSearchQuery,
   rankAnimeSearchResults,
+  sortAnimeSeasonChain,
   type StaticEmbedMapping,
 } from '../utils/aniCore';
 
@@ -306,12 +308,60 @@ export async function searchAnime(
   };
 }
 
-export async function fetchAnimeDetail(id: number): Promise<{ anime: AnimeItem; episodeNumbers: number[] }> {
+const ALLOWED_SEASON_RELATIONS = new Set(['PREQUEL', 'SEQUEL', 'PARENT', 'SIDE_STORY', 'SPIN_OFF']);
+const MAIN_CHAIN_RELATIONS = new Set(['PREQUEL', 'SEQUEL']);
+const seasonChainCache = new Map<number, AnimeSeasonItem[]>();
+
+type RawAniListMediaWithRelations = RawAniListMedia & {
+  relations?: {
+    edges?: Array<{
+      relationType?: string;
+      node?: RawAniListMedia & { type?: string; isAdult?: boolean };
+    }>;
+  };
+};
+
+function extractSeasonsFromRelations(
+  rootMedia: RawAniListMediaWithRelations,
+  currentId: number
+): AnimeSeasonItem[] {
+  const rootItem = mapAniListMedia(rootMedia);
+  const related = (rootMedia.relations?.edges || [])
+    .filter(
+      (e) =>
+        e.node &&
+        e.node.type === 'ANIME' &&
+        !e.node.isAdult &&
+        e.relationType &&
+        ALLOWED_SEASON_RELATIONS.has(e.relationType)
+    )
+    .map((e) => ({
+      ...mapAniListMedia(e.node!),
+      relationType: e.relationType!,
+    }));
+  return sortAnimeSeasonChain([{ ...rootItem, relationType: 'CURRENT' }, ...related], currentId);
+}
+
+export async function fetchAnimeDetail(
+  id: number
+): Promise<{ anime: AnimeItem; episodeNumbers: number[]; seasons: AnimeSeasonItem[] }> {
   if (!isStaticHosting()) {
     try {
       const res = await fetch(`${getApiBase()}/api/anime/${id}`);
       if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
-        return (await res.json()) as { anime: AnimeItem; episodeNumbers: number[] };
+        const json = (await res.json()) as {
+          anime: AnimeItem;
+          episodeNumbers: number[];
+          seasons?: AnimeSeasonItem[];
+        };
+        return {
+          anime: json.anime,
+          episodeNumbers: json.episodeNumbers,
+          seasons: sortAnimeSeasonChain(
+            json.seasons ?? [{ ...json.anime, relationType: 'CURRENT' }],
+            id
+          ),
+        };
       }
     } catch {
       // fall through to AniList CORS
@@ -322,16 +372,117 @@ export async function fetchAnimeDetail(id: number): Promise<{ anime: AnimeItem; 
     query ($id: Int) {
       Media(id: $id, type: ANIME) {
         ${ANILIST_MEDIA_FIELDS}
+        relations {
+          edges {
+            relationType(version: 2)
+            node {
+              type
+              isAdult
+              ${ANILIST_MEDIA_FIELDS}
+            }
+          }
+        }
       }
     }
   `;
-  const data = (await queryAniListDirect(gql, { id })) as { Media: RawAniListMedia };
+  const data = (await queryAniListDirect(gql, { id })) as { Media: RawAniListMediaWithRelations };
   const anime = mapAniListMedia(data.Media);
   const airedCount = anime.nextAiringEpisode
     ? Math.max(1, anime.nextAiringEpisode.episode - 1)
     : anime.episodes || 12;
   const episodeNumbers = Array.from({ length: Math.min(airedCount, 2000) }, (_, idx) => idx + 1);
-  return { anime, episodeNumbers };
+  const seasons = extractSeasonsFromRelations(data.Media, anime.id);
+  return { anime, episodeNumbers, seasons };
+}
+
+/**
+ * Walks up to 4 hops of PREQUEL/SEQUEL links via AniList so multi-season
+ * franchises (S1 -> S2 -> S3 -> S4) appear together regardless of which season
+ * was clicked. Results are cached in memory per franchise ID.
+ */
+export async function fetchAnimeSeasonChain(
+  currentId: number,
+  seedSeasons: AnimeSeasonItem[]
+): Promise<AnimeSeasonItem[]> {
+  const cached = seasonChainCache.get(currentId);
+  if (cached) {
+    return sortAnimeSeasonChain(cached, currentId);
+  }
+
+  const collected = new Map<number, AnimeSeasonItem>();
+  for (const s of seedSeasons) {
+    collected.set(s.id, s);
+  }
+
+  const expanded = new Set<number>([currentId]);
+  let frontier = seedSeasons
+    .filter((s) => s.id !== currentId && MAIN_CHAIN_RELATIONS.has(s.relationType))
+    .map((s) => s.id);
+
+  const chainGql = `
+    query ($ids: [Int]) {
+      Page(page: 1, perPage: 16) {
+        media(id_in: $ids, type: ANIME, isAdult: false) {
+          id
+          relations {
+            edges {
+              relationType(version: 2)
+              node {
+                type
+                isAdult
+                ${ANILIST_MEDIA_FIELDS}
+              }
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  for (let hop = 0; hop < 4 && frontier.length > 0; hop++) {
+    const batch = frontier.filter((fid) => !expanded.has(fid)).slice(0, 10);
+    if (batch.length === 0) break;
+    batch.forEach((fid) => expanded.add(fid));
+
+    const nextFrontier: number[] = [];
+    try {
+      const data = (await queryAniListDirect(chainGql, { ids: batch })) as {
+        Page?: { media?: RawAniListMediaWithRelations[] };
+      };
+      for (const nodeMedia of data.Page?.media || []) {
+        for (const edge of nodeMedia.relations?.edges || []) {
+          if (
+            !edge.node ||
+            edge.node.type !== 'ANIME' ||
+            edge.node.isAdult ||
+            !edge.relationType ||
+            !MAIN_CHAIN_RELATIONS.has(edge.relationType)
+          ) {
+            continue;
+          }
+          const mapped: AnimeSeasonItem = {
+            ...mapAniListMedia(edge.node),
+            relationType: edge.relationType,
+          };
+          if (!collected.has(mapped.id)) {
+            collected.set(mapped.id, mapped);
+          }
+          if (!expanded.has(mapped.id)) {
+            nextFrontier.push(mapped.id);
+          }
+        }
+      }
+    } catch {
+      break;
+    }
+    frontier = nextFrontier;
+  }
+
+  const sorted = sortAnimeSeasonChain(Array.from(collected.values()), currentId);
+  for (const item of sorted) {
+    seasonChainCache.set(item.id, sorted);
+  }
+  return sorted;
 }
 
 interface CachedMappingEntry {

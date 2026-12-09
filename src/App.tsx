@@ -719,6 +719,7 @@ export default function App() {
           mode={settings.mode}
           quality={settings.quality}
           lastWatchedEpisode={historyMap.get(selectedSeries.id)}
+          historyMap={historyMap}
           onChangeMode={(m) => updateSettings({ mode: m })}
           onChangeQuality={(q) => updateSettings({ quality: q })}
           onPlayEpisode={handlePlayEpisode}

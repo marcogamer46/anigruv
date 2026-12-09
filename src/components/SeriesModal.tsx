@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
-import { Play, X } from 'lucide-react';
-import type { AnimeItem, AudioMode, QualityPref } from '../types/anime';
-import { fetchAnimeDetail } from '../services/api';
-import { formatCountdownSeconds } from '../utils/aniCore';
+import { useEffect, useRef, useState } from 'react';
+import { Layers, Play, X } from 'lucide-react';
+import type { AnimeItem, AnimeSeasonItem, AudioMode, QualityPref } from '../types/anime';
+import { fetchAnimeDetail, fetchAnimeSeasonChain } from '../services/api';
+import { formatCountdownSeconds, formatRelationBadge } from '../utils/aniCore';
 import { AnimeCover } from './AnimeCover';
 
 interface SeriesModalProps {
@@ -10,6 +10,7 @@ interface SeriesModalProps {
   mode: AudioMode;
   quality: QualityPref;
   lastWatchedEpisode?: number;
+  historyMap?: Map<number, number>;
   onChangeMode: (mode: AudioMode) => void;
   onChangeQuality: (quality: QualityPref) => void;
   onPlayEpisode: (anime: AnimeItem, episode: number) => void;
@@ -18,49 +19,84 @@ interface SeriesModalProps {
 
 const QUALITIES: QualityPref[] = ['best', '1080p', '720p', '480p'];
 
+function computeFallbackEpisodes(item: AnimeItem): number[] {
+  if (item.status === 'NOT_YET_RELEASED' && !item.episodes) {
+    return [];
+  }
+  const count = item.nextAiringEpisode
+    ? Math.max(1, item.nextAiringEpisode.episode - 1)
+    : item.episodes || 12;
+  return Array.from({ length: Math.min(count, 200) }, (_, i) => i + 1);
+}
+
 export function SeriesModal({
   anime,
   mode,
   quality,
   lastWatchedEpisode,
+  historyMap,
   onChangeMode,
   onChangeQuality,
   onPlayEpisode,
   onClose,
 }: SeriesModalProps) {
+  const modalBodyRef = useRef<HTMLDivElement>(null);
+  const [activeId, setActiveId] = useState<number>(anime.id);
   const [detail, setDetail] = useState<AnimeItem>(anime);
-  const [episodes, setEpisodes] = useState<number[]>(() => {
-    const count = anime.nextAiringEpisode
-      ? Math.max(1, anime.nextAiringEpisode.episode - 1)
-      : anime.episodes || 12;
-    return Array.from({ length: Math.min(count, 200) }, (_, i) => i + 1);
-  });
+  const [episodes, setEpisodes] = useState<number[]>(() => computeFallbackEpisodes(anime));
+  const [seasons, setSeasons] = useState<AnimeSeasonItem[]>([]);
   const [loadingEpisodes, setLoadingEpisodes] = useState(true);
+  const [loadingSeasons, setLoadingSeasons] = useState(true);
 
-  const selectedDefaultEp = lastWatchedEpisode ?? episodes[0] ?? 1;
+  useEffect(() => {
+    setActiveId(anime.id);
+    setDetail(anime);
+    setEpisodes(computeFallbackEpisodes(anime));
+    setSeasons([]);
+  }, [anime]);
+
+  const activeLastWatched =
+    detail.id === anime.id ? lastWatchedEpisode : historyMap?.get(detail.id);
+  const selectedDefaultEp = activeLastWatched ?? episodes[0] ?? 1;
+  const isUnreleased = detail.status === 'NOT_YET_RELEASED' && episodes.length === 0;
 
   useEffect(() => {
     let cancelled = false;
     setLoadingEpisodes(true);
-    fetchAnimeDetail(anime.id)
+    setLoadingSeasons(true);
+
+    fetchAnimeDetail(activeId)
       .then((res) => {
-        if (!cancelled) {
-          setDetail(res.anime);
-          if (res.episodeNumbers.length > 0) {
-            setEpisodes(res.episodeNumbers);
-          }
+        if (cancelled) return;
+        setDetail(res.anime);
+        if (res.anime.status === 'NOT_YET_RELEASED' && !res.anime.episodes) {
+          setEpisodes([]);
+        } else if (res.episodeNumbers.length > 0) {
+          setEpisodes(res.episodeNumbers);
         }
+        setSeasons(res.seasons);
+        setLoadingEpisodes(false);
+
+        return fetchAnimeSeasonChain(res.anime.id, res.seasons).then((fullChain) => {
+          if (!cancelled && fullChain.length > 0) {
+            setSeasons(fullChain);
+          }
+        });
       })
       .catch(() => {
         // retain initial summary
       })
       .finally(() => {
-        if (!cancelled) setLoadingEpisodes(false);
+        if (!cancelled) {
+          setLoadingEpisodes(false);
+          setLoadingSeasons(false);
+        }
       });
+
     return () => {
       cancelled = true;
     };
-  }, [anime.id]);
+  }, [activeId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -69,6 +105,14 @@ export function SeriesModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
+
+  const handleSelectSeason = (seasonItem: AnimeSeasonItem) => {
+    if (seasonItem.id === detail.id) return;
+    setActiveId(seasonItem.id);
+    setDetail(seasonItem);
+    setEpisodes(computeFallbackEpisodes(seasonItem));
+    modalBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   return (
     <div
@@ -80,7 +124,10 @@ export function SeriesModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="relative w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg1)] shadow-2xl">
+      <div
+        ref={modalBodyRef}
+        className="relative w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-xl border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg1)] shadow-2xl"
+      >
         {/* Banner Header */}
         <div className="relative h-44 sm:h-52 w-full overflow-hidden bg-[var(--gb-bg0-h)] border-b border-[var(--gb-border)]">
           {detail.bannerImage ? (
@@ -143,16 +190,24 @@ export function SeriesModal({
               )}
 
               <div className="mt-5 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => onPlayEpisode(detail, selectedDefaultEp)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7] hover:bg-[var(--gb-orange)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gb-orange)]"
-                >
-                  <Play className="w-4 h-4 fill-current" aria-hidden="true" />
-                  <span>
-                    {lastWatchedEpisode ? `Continue Episode ${lastWatchedEpisode}` : `Watch Episode ${selectedDefaultEp}`}
+                {isUnreleased ? (
+                  <span className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg3)]">
+                    Not Yet Aired
                   </span>
-                </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onPlayEpisode(detail, selectedDefaultEp)}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg bg-[var(--gb-orange-bright)] text-[#fbf1c7] hover:bg-[var(--gb-orange)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--gb-orange)]"
+                  >
+                    <Play className="w-4 h-4 fill-current" aria-hidden="true" />
+                    <span>
+                      {activeLastWatched
+                        ? `Continue Episode ${activeLastWatched}`
+                        : `Watch Episode ${selectedDefaultEp}`}
+                    </span>
+                  </button>
+                )}
 
                 {/* Sub / Dub Segmented Control */}
                 <div role="group" aria-label="Audio track" className="inline-flex p-1 rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg1)]">
@@ -195,6 +250,90 @@ export function SeriesModal({
             {detail.description}
           </p>
 
+          {/* Other Seasons & Related Entries */}
+          {(seasons.length > 1 || loadingSeasons) && (
+            <div className="mt-7">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="inline-flex items-center gap-2 font-display text-base font-semibold text-[var(--gb-fg0)]">
+                  <Layers className="w-4 h-4 text-[var(--gb-orange)]" aria-hidden="true" />
+                  <span>
+                    Seasons &amp; Related{seasons.length > 1 ? ` (${seasons.length})` : ''}
+                  </span>
+                </h3>
+                {loadingSeasons && (
+                  <span className="text-xs text-[var(--gb-fg4)]">Checking related seasons...</span>
+                )}
+              </div>
+
+              {seasons.length > 1 && (
+                <div
+                  role="list"
+                  aria-label="Related seasons and sequels"
+                  className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5"
+                >
+                  {seasons.map((seasonItem) => {
+                    const isCurrent = seasonItem.id === detail.id;
+                    const relLabel = formatRelationBadge(
+                      seasonItem.relationType,
+                      seasonItem.format,
+                      isCurrent
+                    );
+                    const metaLine = [
+                      seasonItem.seasonYear ? String(seasonItem.seasonYear) : null,
+                      seasonItem.format,
+                      seasonItem.episodes
+                        ? `${seasonItem.episodes} eps`
+                        : seasonItem.status === 'NOT_YET_RELEASED'
+                          ? 'Upcoming'
+                          : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+
+                    return (
+                      <button
+                        key={seasonItem.id}
+                        type="button"
+                        onClick={() => handleSelectSeason(seasonItem)}
+                        aria-current={isCurrent ? 'true' : undefined}
+                        className={`flex items-center gap-3 p-2.5 rounded-lg border text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--gb-orange)] ${
+                          isCurrent
+                            ? 'border-[var(--gb-orange)] bg-[var(--gb-orange-bright)]/15'
+                            : 'border-[var(--gb-border)] bg-[var(--gb-bg1)] hover:border-[var(--gb-orange)] hover:bg-[var(--gb-bg2)]'
+                        }`}
+                      >
+                        <div className="w-12 h-16 shrink-0 rounded overflow-hidden border border-[var(--gb-border)] bg-[var(--gb-bg0)]">
+                          <AnimeCover
+                            src={seasonItem.coverImage}
+                            alt={seasonItem.displayTitle}
+                            className="w-full h-full"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <span
+                            className={`block text-[10px] font-mono font-semibold uppercase tracking-wide ${
+                              isCurrent ? 'text-[var(--gb-orange)]' : 'text-[var(--gb-aqua)]'
+                            }`}
+                          >
+                            {relLabel}
+                          </span>
+                          <p className="text-xs font-semibold text-[var(--gb-fg0)] line-clamp-2 leading-snug">
+                            {seasonItem.displayTitle}
+                          </p>
+                          {metaLine && (
+                            <p className="text-[11px] text-[var(--gb-fg4)] tabular-nums truncate">
+                              {metaLine}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Episodes Grid */}
           <div className="mt-7">
             <div className="flex items-center justify-between mb-3">
@@ -206,29 +345,36 @@ export function SeriesModal({
               )}
             </div>
 
-            <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10 gap-2 max-h-60 overflow-y-auto pr-1">
-              {episodes.map((ep) => {
-                const isLast = ep === lastWatchedEpisode;
-                return (
-                  <button
-                    key={ep}
-                    type="button"
-                    onClick={() => onPlayEpisode(detail, ep)}
-                    aria-label={`Play Episode ${ep}`}
-                    className={`h-10 rounded-lg border font-mono text-xs font-semibold tabular-nums transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--gb-orange)] ${
-                      isLast
-                        ? 'border-[var(--gb-orange)] bg-[var(--gb-orange-bright)]/20 text-[var(--gb-orange)]'
-                        : 'border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg1)] hover:border-[var(--gb-orange)] hover:text-[var(--gb-orange)]'
-                    }`}
-                  >
-                    {ep}
-                  </button>
-                );
-              })}
-            </div>
+            {isUnreleased ? (
+              <p className="text-xs text-[var(--gb-fg3)] rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg1)] p-4">
+                This season has not aired yet. Select another season above to watch available episodes.
+              </p>
+            ) : (
+              <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10 gap-2 max-h-60 overflow-y-auto pr-1">
+                {episodes.map((ep) => {
+                  const isLast = ep === activeLastWatched;
+                  return (
+                    <button
+                      key={ep}
+                      type="button"
+                      onClick={() => onPlayEpisode(detail, ep)}
+                      aria-label={`Play Episode ${ep}`}
+                      className={`h-10 rounded-lg border font-mono text-xs font-semibold tabular-nums transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--gb-orange)] ${
+                        isLast
+                          ? 'border-[var(--gb-orange)] bg-[var(--gb-orange-bright)]/20 text-[var(--gb-orange)]'
+                          : 'border-[var(--gb-border)] bg-[var(--gb-bg1)] text-[var(--gb-fg1)] hover:border-[var(--gb-orange)] hover:text-[var(--gb-orange)]'
+                      }`}
+                    >
+                      {ep}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </div>
     </div>
   );
 }
+

@@ -1,4 +1,4 @@
-import type { AudioMode, QualityPref, SkipInterval, StreamSource } from '../types/anime';
+import type { AnimeSeasonItem, AudioMode, QualityPref, SkipInterval, StreamSource } from '../types/anime';
 
 export function resolvePlaylistUrl(entry: string, masterUrl: string): string {
   const trimmed = entry.trim();
@@ -727,4 +727,75 @@ export function shouldBlockExternalAnchorClick(params: {
     return true;
   }
 }
+
+const SEASON_ORDER: Record<string, number> = {
+  WINTER: 1,
+  SPRING: 2,
+  SUMMER: 3,
+  FALL: 4,
+};
+
+const FORMAT_ORDER: Record<string, number> = {
+  TV: 0,
+  ONA: 1,
+  MOVIE: 2,
+  OVA: 3,
+  SPECIAL: 4,
+  TV_SHORT: 5,
+};
+
+const RELATION_PRIORITY: Record<string, number> = {
+  CURRENT: 0,
+  PREQUEL: 1,
+  SEQUEL: 2,
+  PARENT: 3,
+  SIDE_STORY: 4,
+  SPIN_OFF: 5,
+};
+
+export function sortAnimeSeasonChain(entries: AnimeSeasonItem[], currentId: number): AnimeSeasonItem[] {
+  const byId = new Map<number, AnimeSeasonItem>();
+  for (const item of entries) {
+    if (!item || !Number.isFinite(item.id)) continue;
+    const normalized: AnimeSeasonItem =
+      item.id === currentId ? { ...item, relationType: 'CURRENT' } : item;
+    const prev = byId.get(item.id);
+    if (!prev) {
+      byId.set(item.id, normalized);
+    } else {
+      const prevRank = RELATION_PRIORITY[prev.relationType] ?? 99;
+      const nextRank = RELATION_PRIORITY[normalized.relationType] ?? 99;
+      if (nextRank < prevRank) {
+        byId.set(item.id, normalized);
+      }
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) => {
+    const yearA = a.seasonYear ?? 9999;
+    const yearB = b.seasonYear ?? 9999;
+    if (yearA !== yearB) return yearA - yearB;
+
+    const seasonA = a.season ? (SEASON_ORDER[a.season] ?? 9) : 9;
+    const seasonB = b.season ? (SEASON_ORDER[b.season] ?? 9) : 9;
+    if (seasonA !== seasonB) return seasonA - seasonB;
+
+    const fmtA = a.format ? (FORMAT_ORDER[a.format] ?? 9) : 9;
+    const fmtB = b.format ? (FORMAT_ORDER[b.format] ?? 9) : 9;
+    if (fmtA !== fmtB) return fmtA - fmtB;
+
+    return a.id - b.id;
+  });
+}
+
+export function formatRelationBadge(relationType: string, format: string | null, isCurrent: boolean): string {
+  if (isCurrent || relationType === 'CURRENT') return 'Current';
+  if (relationType === 'SEQUEL') return format === 'MOVIE' ? 'Sequel Movie' : 'Sequel';
+  if (relationType === 'PREQUEL') return format === 'MOVIE' ? 'Prequel Movie' : 'Prequel';
+  if (relationType === 'PARENT') return 'Parent Story';
+  if (relationType === 'SIDE_STORY') return format === 'MOVIE' ? 'Movie' : 'Side Story';
+  if (relationType === 'SPIN_OFF') return 'Spin-Off';
+  return format || 'Related';
+}
+
 

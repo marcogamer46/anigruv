@@ -38,6 +38,10 @@ export interface AnimeItem {
   trailerThumbnail: string | null;
 }
 
+export interface AnimeSeasonItem extends AnimeItem {
+  relationType: string;
+}
+
 export interface SubtitleTrack {
   label: string;
   url: string;

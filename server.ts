@@ -6,7 +6,12 @@ import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
-import { isSafeExternalHttpUrl, parseSmartSearchQuery, rankAnimeSearchResults } from './src/utils/aniCore.ts';
+import {
+  isSafeExternalHttpUrl,
+  parseSmartSearchQuery,
+  rankAnimeSearchResults,
+  sortAnimeSeasonChain,
+} from './src/utils/aniCore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -606,16 +611,55 @@ async function startServer() {
         query ($id: Int) {
           Media(id: $id, type: ANIME) {
             ${MEDIA_FIELDS}
+            relations {
+              edges {
+                relationType(version: 2)
+                node {
+                  type
+                  isAdult
+                  ${MEDIA_FIELDS}
+                }
+              }
+            }
           }
         }
       `;
-      const data = (await queryAniList(query, { id })) as { Media: AniListMedia };
+      const data = (await queryAniList(query, { id })) as {
+        Media: AniListMedia & {
+          relations?: {
+            edges?: Array<{
+              relationType?: string;
+              node?: AniListMedia & { type?: string; isAdult?: boolean };
+            }>;
+          };
+        };
+      };
       const anime = mapAniListMedia(data.Media);
       const airedCount = anime.nextAiringEpisode
         ? Math.max(1, anime.nextAiringEpisode.episode - 1)
         : anime.episodes || 12;
       const episodeNumbers = Array.from({ length: Math.min(airedCount, 2000) }, (_, idx) => idx + 1);
-      res.json({ anime, episodeNumbers });
+
+      const allowedRel = new Set(['PREQUEL', 'SEQUEL', 'PARENT', 'SIDE_STORY', 'SPIN_OFF']);
+      const rawSeasons = [
+        { ...anime, relationType: 'CURRENT' },
+        ...(data.Media.relations?.edges || [])
+          .filter(
+            (e) =>
+              e.node &&
+              e.node.type === 'ANIME' &&
+              !e.node.isAdult &&
+              e.relationType &&
+              allowedRel.has(e.relationType)
+          )
+          .map((e) => ({
+            ...mapAniListMedia(e.node!),
+            relationType: e.relationType!,
+          })),
+      ];
+      const seasons = sortAnimeSeasonChain(rawSeasons, anime.id);
+
+      res.json({ anime, episodeNumbers, seasons });
     } catch (err) {
       res.status(502).json({ error: (err as Error).message });
     }
