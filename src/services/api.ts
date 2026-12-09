@@ -145,6 +145,12 @@ export function getHlsProxyBaseUrl(): string {
   return `${base}/api/hls-proxy`;
 }
 
+export function getDownloadBaseUrl(): string {
+  if (isStaticHosting()) return '';
+  const base = getApiBase();
+  return `${base}/api/download`;
+}
+
 function normalizePageInfo(
   raw: { currentPage?: number; hasNextPage?: boolean; lastPage?: number; total?: number } | undefined,
   requestedPage: number

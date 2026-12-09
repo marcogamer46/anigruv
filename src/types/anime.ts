@@ -52,6 +52,9 @@ export interface StreamSource {
   origin: string;
   isHls: boolean;
   isEmbed?: boolean;
+  sandboxSafe?: boolean;
+  downloadable?: boolean;
+  downloadUrl?: string;
   audioUrl?: string;
   subtitleUrl?: string;
   subtitles?: SubtitleTrack[];
@@ -60,6 +63,7 @@ export interface StreamSource {
 export interface StreamResolution {
   ok: boolean;
   message?: string;
+  supportsDownload?: boolean;
   sources: StreamSource[];
   selected: StreamSource | null;
   skipIntervals?: SkipInterval[];
@@ -116,6 +120,7 @@ export interface AppSettings {
   autoSkipIntro: boolean;
   autoNextEpisode: boolean;
   adBlockEnabled: boolean;
+  adBlockStrictApplied?: boolean;
   streamServerUrl: string;
 }
 

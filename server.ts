@@ -1,10 +1,12 @@
 import 'dotenv/config';
+import { spawn, spawnSync } from 'child_process';
 import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
+import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
-import { parseSmartSearchQuery, rankAnimeSearchResults } from './src/utils/aniCore.ts';
+import { isSafeExternalHttpUrl, parseSmartSearchQuery, rankAnimeSearchResults } from './src/utils/aniCore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,6 +23,15 @@ const SOURCE_ENC_IV = "W0;27ToaUpl_P%'c";
 const CDN_TOKEN_SECRET = 'MpCdnT0k3n!9f2K#xQ7vL5mR8wN1pY4s';
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+const HAS_FFMPEG = (() => {
+  try {
+    const res = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' });
+    return res.status === 0;
+  } catch {
+    return false;
+  }
+})();
 
 const slugCache = new Map<string, string>();
 
@@ -350,6 +361,7 @@ async function resolveGogoMegaPlay(title: string, romaji: string, ep: string, mo
     referer: string;
     origin: string;
     isHls: boolean;
+    downloadable?: boolean;
     subtitleUrl?: string;
     subtitles?: Array<{ label: string; url: string; isDefault?: boolean }>;
   }> = [];
@@ -380,6 +392,7 @@ async function resolveGogoMegaPlay(title: string, romaji: string, ep: string, mo
             referer: `${MEGAPLAY_BASE}/`,
             origin: MEGAPLAY_BASE,
             isHls: true,
+            downloadable: true,
             subtitleUrl: defaultSub?.url,
             subtitles,
           });
@@ -398,6 +411,7 @@ async function resolveGogoMegaPlay(title: string, romaji: string, ep: string, mo
       referer: `${MEGAPLAY_BASE}/`,
       origin: MEGAPLAY_BASE,
       isHls: true,
+      downloadable: true,
       subtitleUrl: defaultSub?.url,
       subtitles,
     });
@@ -419,6 +433,7 @@ async function startServer() {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
     if (req.method === 'OPTIONS') {
       return res.status(204).end();
     }
@@ -623,6 +638,7 @@ async function startServer() {
 
         return res.json({
           ok: true,
+          supportsDownload: true,
           sources: resolved.sources,
           selected,
           skipIntervals: resolved.skipIntervals,
@@ -715,6 +731,222 @@ async function startServer() {
       return res.send(buf);
     } catch (err) {
       return res.status(502).send((err as Error).message);
+    }
+  });
+
+  app.get('/api/download', async (req, res) => {
+    const target = String(req.query.url || '').trim();
+    const referer = String(req.query.referer || '').trim();
+    const origin = String(req.query.origin || '').trim();
+    const rawFilename = String(req.query.filename || 'episode.mp4');
+    const isProbe = String(req.query.probe || '') === '1';
+
+    if (!isSafeExternalHttpUrl(target)) {
+      return res.status(400).json({ ok: false, error: 'Invalid or restricted stream URL.' });
+    }
+
+    const baseName = rawFilename
+      .replace(/[\r\n"\\/:*?<>|]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/\.(mp4|ts)$/i, '') || 'anigruv-episode';
+
+    const headers: Record<string, string> = { 'User-Agent': USER_AGENT };
+    if (referer) headers.Referer = referer;
+    if (origin) headers.Origin = origin;
+
+    const ac = new AbortController();
+    let aborted = false;
+    let ffProc: ReturnType<typeof spawn> | null = null;
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        aborted = true;
+        ac.abort();
+        ffProc?.kill('SIGKILL');
+      }
+    });
+
+    try {
+      const firstRes = await fetch(target, {
+        headers,
+        signal: AbortSignal.any([ac.signal, AbortSignal.timeout(15000)]),
+      });
+      if (!firstRes.ok) {
+        return res.status(502).json({ ok: false, error: `Upstream server returned HTTP ${firstRes.status}.` });
+      }
+
+      const contentType = (firstRes.headers.get('content-type') || '').toLowerCase();
+      const looksLikeM3u8 = target.toLowerCase().includes('.m3u8') || contentType.includes('mpegurl');
+
+      if (!looksLikeM3u8) {
+        if (isProbe) {
+          await firstRes.body?.cancel().catch(() => {});
+          return res.json({ ok: true, format: 'mp4' });
+        }
+        const safeVideoExt = contentType.includes('webm') ? 'webm' : 'mp4';
+        res.setHeader('Content-Type', contentType || 'video/mp4');
+        res.setHeader('Content-Disposition', `attachment; filename="${baseName}.${safeVideoExt}"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        const contentLen = firstRes.headers.get('content-length');
+        if (contentLen) res.setHeader('Content-Length', contentLen);
+        if (!firstRes.body) return res.status(502).end();
+        const nodeStream = Readable.fromWeb(firstRes.body as unknown as import('stream/web').ReadableStream);
+        nodeStream.on('error', () => {
+          if (!res.writableEnded) res.end();
+        });
+        return nodeStream.pipe(res);
+      }
+
+      let playlistUrl = target;
+      let playlistText = await firstRes.text();
+
+      // If target is a master playlist, pick the highest resolution variant automatically
+      if (playlistText.includes('#EXT-X-STREAM-INF:')) {
+        const lines = playlistText.replace(/\r/g, '').split('\n');
+        let bestVariantUrl = '';
+        let bestHeight = -1;
+        const targetObj = new URL(playlistUrl);
+        const tokenParams = targetObj.search ? targetObj.search.replace(/^\?/, '') : '';
+        for (let i = 0; i < lines.length; i++) {
+          if (lines[i].startsWith('#EXT-X-STREAM-INF:') && lines[i + 1] && !lines[i + 1].startsWith('#')) {
+            const resM = lines[i].match(/RESOLUTION=\d+x(\d+)/);
+            const h = resM ? Number.parseInt(resM[1], 10) : 0;
+            let abs = resolvePlaylistUrl(lines[i + 1], playlistUrl);
+            if (tokenParams && !abs.includes('token=') && abs.includes('.m3u8')) {
+              abs += (abs.includes('?') ? '&' : '?') + tokenParams;
+            }
+            if (h > bestHeight) {
+              bestHeight = h;
+              bestVariantUrl = abs;
+            }
+          }
+        }
+        if (bestVariantUrl && isSafeExternalHttpUrl(bestVariantUrl)) {
+          const variantRes = await fetch(bestVariantUrl, {
+            headers,
+            signal: AbortSignal.any([ac.signal, AbortSignal.timeout(15000)]),
+          });
+          if (!variantRes.ok) {
+            return res.status(502).json({ ok: false, error: `Failed to fetch video playlist (HTTP ${variantRes.status}).` });
+          }
+          playlistUrl = bestVariantUrl;
+          playlistText = await variantRes.text();
+        }
+      }
+
+      const encryptedMatch = playlistText.match(/#EXT-X-KEY:[^\n]*METHOD=([^,\s]+)/i);
+      if (encryptedMatch && encryptedMatch[1].toUpperCase() !== 'NONE') {
+        return res.status(422).json({
+          ok: false,
+          error: 'This encrypted stream cannot be downloaded directly.',
+        });
+      }
+
+      const playlistObj = new URL(playlistUrl);
+      const tokenParams = playlistObj.search ? playlistObj.search.replace(/^\?/, '') : '';
+      const segmentUrls: string[] = [];
+      for (const line of playlistText.replace(/\r/g, '').split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        let abs = resolvePlaylistUrl(trimmed, playlistUrl);
+        if (tokenParams && !abs.includes('token=') && abs.includes('.m3u8')) {
+          abs += (abs.includes('?') ? '&' : '?') + tokenParams;
+        }
+        if (isSafeExternalHttpUrl(abs)) {
+          segmentUrls.push(abs);
+        }
+      }
+
+      if (segmentUrls.length === 0) {
+        return res.status(502).json({ ok: false, error: 'No downloadable video segments found.' });
+      }
+
+      const outputExt = HAS_FFMPEG ? 'mp4' : 'ts';
+      if (isProbe) {
+        return res.json({ ok: true, segments: segmentUrls.length, format: outputExt });
+      }
+
+      res.setHeader('Content-Type', HAS_FFMPEG ? 'video/mp4' : 'video/mp2t');
+      res.setHeader('Content-Disposition', `attachment; filename="${baseName}.${outputExt}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+
+      const writeChunk = (sink: NodeJS.WritableStream, chunk: Buffer): Promise<void> =>
+        new Promise((resolve, reject) => {
+          if (aborted) return resolve();
+          const ok = sink.write(chunk, (err) => {
+            if (err) reject(err);
+          });
+          if (ok) resolve();
+          else sink.once('drain', resolve);
+        });
+
+      let sink: NodeJS.WritableStream = res;
+
+      if (HAS_FFMPEG) {
+        ffProc = spawn('ffmpeg', [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-f',
+          'mpegts',
+          '-i',
+          'pipe:0',
+          '-c',
+          'copy',
+          '-bsf:a',
+          'aac_adtstoasc',
+          '-movflags',
+          'frag_keyframe+empty_moov+default_base_moof',
+          '-f',
+          'mp4',
+          'pipe:1',
+        ]);
+        ffProc.stdout?.pipe(res);
+        ffProc.on('error', () => {
+          aborted = true;
+          ac.abort();
+          if (!res.writableEnded) res.end();
+        });
+        if (ffProc.stdin) {
+          ffProc.stdin.on('error', () => {
+            // ignore broken pipe on client abort
+          });
+          sink = ffProc.stdin;
+        }
+      }
+
+      const BATCH_SIZE = 4;
+      for (let i = 0; i < segmentUrls.length && !aborted; i += BATCH_SIZE) {
+        const batch = segmentUrls.slice(i, i + BATCH_SIZE);
+        const buffers = await Promise.all(
+          batch.map(async (segUrl) => {
+            const segRes = await fetch(segUrl, {
+              headers,
+              signal: AbortSignal.any([ac.signal, AbortSignal.timeout(20000)]),
+            });
+            if (!segRes.ok) {
+              throw new Error(`Segment HTTP ${segRes.status}`);
+            }
+            return Buffer.from(await segRes.arrayBuffer());
+          })
+        );
+        for (const buf of buffers) {
+          if (aborted) break;
+          await writeChunk(sink, buf);
+        }
+      }
+
+      if (ffProc?.stdin) {
+        ffProc.stdin.end();
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    } catch (err) {
+      if (aborted) return;
+      if (!res.headersSent) {
+        return res.status(502).json({ ok: false, error: (err as Error).message || 'Download failed.' });
+      }
+      if (!res.writableEnded) res.end();
     }
   });
 

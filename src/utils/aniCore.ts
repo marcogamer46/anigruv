@@ -510,6 +510,17 @@ export function buildStaticEmbedSources(params: {
           origin: '',
           isHls: false,
           isEmbed: true,
+          sandboxSafe: false,
+        },
+        {
+          quality: 'Smashy (Safe)',
+          server: 'smashystream',
+          url: `https://player.smashystream.com/playere.php?tmdb=${tmdbId}`,
+          referer: '',
+          origin: '',
+          isHls: false,
+          isEmbed: true,
+          sandboxSafe: true,
         },
         {
           quality: 'VidSrc',
@@ -519,6 +530,7 @@ export function buildStaticEmbedSources(params: {
           origin: '',
           isHls: false,
           isEmbed: true,
+          sandboxSafe: false,
         },
         {
           quality: 'VidRock',
@@ -528,6 +540,7 @@ export function buildStaticEmbedSources(params: {
           origin: '',
           isHls: false,
           isEmbed: true,
+          sandboxSafe: false,
         }
       );
     } else {
@@ -542,6 +555,17 @@ export function buildStaticEmbedSources(params: {
           origin: '',
           isHls: false,
           isEmbed: true,
+          sandboxSafe: false,
+        },
+        {
+          quality: 'Smashy (Safe)',
+          server: 'smashystream',
+          url: `https://player.smashystream.com/playere.php?tmdb=${tmdbId}&season=${season}&episode=${epNum}`,
+          referer: '',
+          origin: '',
+          isHls: false,
+          isEmbed: true,
+          sandboxSafe: true,
         },
         {
           quality: 'VidSrc',
@@ -551,6 +575,7 @@ export function buildStaticEmbedSources(params: {
           origin: '',
           isHls: false,
           isEmbed: true,
+          sandboxSafe: false,
         },
         {
           quality: 'VidRock',
@@ -560,6 +585,7 @@ export function buildStaticEmbedSources(params: {
           origin: '',
           isHls: false,
           isEmbed: true,
+          sandboxSafe: false,
         }
       );
     }
@@ -573,16 +599,16 @@ export function buildStaticEmbedSources(params: {
     origin: '',
     isHls: false,
     isEmbed: true,
+    sandboxSafe: false,
   });
 
   return sources;
 }
 
-const POPUP_AD_SERVERS = new Set(['vidsrc', 'vidrock']);
-
 /**
- * Filters out aggressive popunder/ad-network embed mirrors and prioritizes
- * ad-free mirrors (or native HLS) when the in-site AdBlock shield is active.
+ * When AdBlock Shield is active, strictly retains native HLS streams and
+ * sandbox-compatible embeds (never falling back to unsandboxed click-popunder
+ * mirrors like VidNest/VidLink/VidSrc/VidRock).
  */
 export function filterStreamSourcesForAdBlock(
   sources: StreamSource[],
@@ -593,17 +619,81 @@ export function filterStreamSourcesForAdBlock(
   }
 
   const nativeStreams = sources.filter((s) => !s.isEmbed);
-  const cleanMirrors = sources.filter((s) => s.isEmbed && !POPUP_AD_SERVERS.has(s.server));
+  const sandboxSafeMirrors = sources.filter((s) => s.isEmbed && Boolean(s.sandboxSafe));
 
-  cleanMirrors.sort((a, b) => {
-    if (a.server === 'vidnest' && b.server !== 'vidnest') return -1;
-    if (b.server === 'vidnest' && a.server !== 'vidnest') return 1;
-    return 0;
-  });
-
-  const filtered = [...nativeStreams, ...cleanMirrors];
-  return filtered.length > 0 ? filtered : sources;
+  return [...nativeStreams, ...sandboxSafeMirrors];
 }
 
+/**
+ * Determines whether the currently active stream source genuinely supports
+ * downloading a video file from AniGruv (embed iframes do not unless they
+ * expose an explicit downloadUrl).
+ */
+export function isDownloadSupportedForSource(
+  source: StreamSource | null | undefined,
+  options?: {
+    resolutionSupportsDownload?: boolean;
+    hasDownloadProxy?: boolean;
+  }
+): boolean {
+  if (!source) return false;
+  if (source.downloadUrl) return true;
+  if (source.isEmbed) return false;
+  if (source.downloadable === false) return false;
+  if (!source.isHls) return true;
+  return Boolean(options?.hasDownloadProxy && (source.downloadable ?? options?.resolutionSupportsDownload));
+}
 
+export function buildEpisodeDownloadFilename(
+  title: string,
+  episode: number,
+  mode: AudioMode,
+  quality: string,
+  ext: 'mp4' | 'ts' = 'mp4'
+): string {
+  const safeTitle =
+    title
+      .replace(/[\\/:*?"<>|]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80)
+      .trim() || 'Anime';
+  const safeQuality = (quality || 'auto').replace(/[^a-zA-Z0-9._-]/g, '');
+  return `${safeTitle} - Ep ${episode} (${mode.toUpperCase()} ${safeQuality}).${ext}`;
+}
 
+export function isSafeExternalHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal')
+    ) {
+      return false;
+    }
+    const ipv4 = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+    if (ipv4) {
+      const a = Number(ipv4[1]);
+      const b = Number(ipv4[2]);
+      if (
+        a === 10 ||
+        a === 127 ||
+        a === 0 ||
+        (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}

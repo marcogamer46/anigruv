@@ -137,7 +137,7 @@ export function SettingsView({ theme, onToggleTheme, settings, onUpdateSettings 
           <div>
             <h2 className="font-display text-sm font-semibold text-[var(--gb-fg0)]">Player AdBlock Shield</h2>
             <p className="text-xs text-[var(--gb-fg3)] mt-0.5">
-              Blocks popup-heavy players (VidSrc, VidRock), prioritizes ad-free VidNest, and suppresses page popups
+              Locks embed players inside a popup-blocking iframe sandbox so clicking cannot open new ad tabs (turn off to allow VidNest/VidLink fast mirrors)
             </p>
           </div>
           <button

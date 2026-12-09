@@ -4,7 +4,9 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Download,
   FastForward,
+  Loader2,
   Maximize,
   Minimize,
   Pause,
@@ -28,16 +30,19 @@ import type {
 } from '../types/anime';
 import {
   fetchAniSkip,
+  getDownloadBaseUrl,
   getHlsProxyBaseUrl,
   resolveStaticMirrors,
   resolveStream,
 } from '../services/api';
 import {
+  buildEpisodeDownloadFilename,
   clampSeekTime,
   cleanCueText,
   filterStreamSourcesForAdBlock,
   formatPlayerTime,
   getActiveSkipInterval,
+  isDownloadSupportedForSource,
   selectStreamQuality,
 } from '../utils/aniCore';
 import { AdSlot } from './AdSlot';
@@ -102,11 +107,15 @@ export function GruvboxPlayer({
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [downloadState, setDownloadState] = useState<'idle' | 'preparing' | 'started'>('idle');
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const hlsProxyBase = getHlsProxyBaseUrl();
+  const downloadBaseUrl = getDownloadBaseUrl();
   const [seekCue, setSeekCue] = useState<{ side: 'left' | 'right'; seconds: number; key: number } | null>(null);
   const seekCueTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const downloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedBucketRef = useRef<number>(-1);
   const restoredInitialRef = useRef<boolean>(false);
   const autoSkippedKeysRef = useRef<Set<string>>(new Set());
@@ -116,6 +125,15 @@ export function GruvboxPlayer({
   const visibleSources = useMemo(
     () => filterStreamSourcesForAdBlock(resolution?.sources ?? [], adBlockEnabled),
     [resolution?.sources, adBlockEnabled]
+  );
+
+  const canDownload = useMemo(
+    () =>
+      isDownloadSupportedForSource(activeSource, {
+        resolutionSupportsDownload: resolution?.supportsDownload,
+        hasDownloadProxy: Boolean(downloadBaseUrl),
+      }),
+    [activeSource, downloadBaseUrl, resolution?.supportsDownload]
   );
 
   // Guard parent window.open when AdBlock shield is active while watching
@@ -171,13 +189,21 @@ export function GruvboxPlayer({
 
         if (streamRes.ok && streamRes.selected) {
           const pool = filterStreamSourcesForAdBlock(streamRes.sources, adBlockRef.current);
-          const first = pool[0] || streamRes.selected;
-          const picked = first.isEmbed
-            ? first
-            : selectStreamQuality(pool, quality) || first;
-          setActiveSource(picked);
-          setSelectedSubUrl(picked.subtitleUrl || '');
-          setStreamError(null);
+          if (pool.length > 0) {
+            const first = pool[0];
+            const picked = first.isEmbed
+              ? first
+              : selectStreamQuality(pool, quality) || first;
+            setActiveSource(picked);
+            setSelectedSubUrl(picked.subtitleUrl || '');
+            setStreamError(null);
+          } else {
+            setActiveSource(null);
+            setSelectedSubUrl('');
+            setStreamError(
+              'Zero-Popup Safe Mode is active, and no sandbox-compatible mirror was mapped for this title. Turn AdBlock Off to allow external mirrors (VidNest/VidLink), or set an AniGruv Stream Server.'
+            );
+          }
         } else {
           setActiveSource(null);
           setSelectedSubUrl('');
@@ -201,14 +227,24 @@ export function GruvboxPlayer({
   const handleToggleAdBlockSwitch = useCallback(() => {
     const nextEnabled = !adBlockEnabled;
     onToggleAdBlock();
-    if (resolution?.sources?.length && activeSource?.isEmbed) {
+    if (resolution?.sources?.length) {
       const nextPool = filterStreamSourcesForAdBlock(resolution.sources, nextEnabled);
       if (nextPool.length > 0) {
         setUseTrailerView(false);
-        setActiveSource(nextPool[0]);
+        setStreamError(null);
+        const first = nextPool[0];
+        const picked = first.isEmbed
+          ? first
+          : selectStreamQuality(nextPool, quality) || first;
+        setActiveSource(picked);
+      } else if (nextEnabled) {
+        setActiveSource(null);
+        setStreamError(
+          'Zero-Popup Safe Mode is active, and no sandbox-compatible mirror was mapped for this title. Turn AdBlock Off to allow external mirrors (VidNest/VidLink), or set an AniGruv Stream Server.'
+        );
       }
     }
-  }, [adBlockEnabled, onToggleAdBlock, resolution?.sources, activeSource?.isEmbed]);
+  }, [adBlockEnabled, onToggleAdBlock, quality, resolution?.sources]);
 
   const handleLoadMirrors = useCallback(async () => {
     setLoadingStream(true);
@@ -224,7 +260,14 @@ export function GruvboxPlayer({
       if (mirrorRes.ok && mirrorRes.selected) {
         const pool = filterStreamSourcesForAdBlock(mirrorRes.sources, adBlockRef.current);
         setResolution(mirrorRes);
-        setActiveSource(pool[0] || mirrorRes.selected);
+        if (pool.length > 0) {
+          setActiveSource(pool[0]);
+        } else {
+          setActiveSource(null);
+          setStreamError(
+            'Zero-Popup Safe Mode is active, and no sandbox-compatible mirror was mapped for this title. Turn AdBlock Off to allow external mirrors (VidNest/VidLink).'
+          );
+        }
       } else {
         setStreamError(mirrorRes.message || 'No web mirrors available.');
       }
@@ -241,6 +284,96 @@ export function GruvboxPlayer({
       if (picked) setActiveSource(picked);
     }
   };
+
+  useEffect(() => {
+    setDownloadState('idle');
+    setDownloadError(null);
+  }, [anime.id, episode, mode, activeSource?.url]);
+
+  const triggerNativeDownload = useCallback((href: string, filename: string) => {
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = filename;
+    link.rel = 'noopener noreferrer';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }, []);
+
+  const handleDownloadEpisode = useCallback(async () => {
+    if (!activeSource || !canDownload || downloadState === 'preparing') return;
+    const filename = buildEpisodeDownloadFilename(
+      anime.displayTitle,
+      episode,
+      mode,
+      activeSource.quality || quality
+    );
+
+    if (activeSource.downloadUrl) {
+      setDownloadError(null);
+      triggerNativeDownload(activeSource.downloadUrl, filename);
+      setDownloadState('started');
+      if (downloadTimerRef.current) clearTimeout(downloadTimerRef.current);
+      downloadTimerRef.current = setTimeout(() => setDownloadState('idle'), 2500);
+      return;
+    }
+
+    if (!downloadBaseUrl) {
+      if (!activeSource.isHls && !activeSource.isEmbed) {
+        triggerNativeDownload(activeSource.url, filename);
+      }
+      return;
+    }
+
+    const params = new URLSearchParams({
+      url: activeSource.url,
+      referer: activeSource.referer || '',
+      origin: activeSource.origin || '',
+      filename,
+    });
+    const downloadUrl = `${downloadBaseUrl}?${params.toString()}`;
+
+    setDownloadState('preparing');
+    setDownloadError(null);
+
+    try {
+      const probeRes = await fetch(`${downloadUrl}&probe=1`);
+      const probeJson = (await probeRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        format?: 'mp4' | 'ts';
+      };
+      if (!probeRes.ok || !probeJson.ok) {
+        throw new Error(probeJson.error || 'Server could not prepare this download.');
+      }
+      const ext = probeJson.format === 'ts' ? 'ts' : 'mp4';
+      const resolvedFilename = buildEpisodeDownloadFilename(
+        anime.displayTitle,
+        episode,
+        mode,
+        activeSource.quality || quality,
+        ext
+      );
+      triggerNativeDownload(downloadUrl, resolvedFilename);
+      setDownloadState('started');
+      if (downloadTimerRef.current) clearTimeout(downloadTimerRef.current);
+      downloadTimerRef.current = setTimeout(() => setDownloadState('idle'), 2500);
+    } catch (err) {
+      setDownloadState('idle');
+      setDownloadError((err as Error).message || 'Download unavailable for this episode.');
+    }
+  }, [
+    activeSource,
+    anime.displayTitle,
+    canDownload,
+    downloadBaseUrl,
+    downloadState,
+    episode,
+    mode,
+    quality,
+    triggerNativeDownload,
+  ]);
 
   // Wire Hls.js or native video playback when activeSource changes
   useEffect(() => {
@@ -365,6 +498,7 @@ export function GruvboxPlayer({
       if (seekCueTimerRef.current) clearTimeout(seekCueTimerRef.current);
       if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
       if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
+      if (downloadTimerRef.current) clearTimeout(downloadTimerRef.current);
     };
   }, []);
 
@@ -582,12 +716,16 @@ export function GruvboxPlayer({
               />
             ) : activeSource?.isEmbed ? (
               <iframe
-                key={activeSource.url}
+                key={`${activeSource.url}::${adBlockEnabled || activeSource.sandboxSafe ? 'sb' : 'open'}`}
                 title={`${anime.displayTitle} Episode ${episode} (${activeSource.quality})`}
                 src={activeSource.url}
                 className="w-full h-full border-0 bg-black"
                 allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
-                allowFullScreen
+                sandbox={
+                  adBlockEnabled || activeSource.sandboxSafe
+                    ? 'allow-scripts allow-same-origin allow-forms allow-presentation'
+                    : undefined
+                }
                 referrerPolicy="strict-origin-when-cross-origin"
               />
             ) : activeSource ? (
@@ -877,10 +1015,20 @@ export function GruvboxPlayer({
                       {streamError}
                     </p>
                     <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                      {adBlockEnabled && (resolution?.sources?.length ?? 0) > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleToggleAdBlockSwitch}
+                          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-[#d65d0e] text-[#fbf1c7] hover:bg-[#fe8019] transition-colors cursor-pointer"
+                        >
+                          <ShieldOff className="w-3.5 h-3.5" />
+                          <span>Turn AdBlock Off (Allow Fast Mirrors)</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setReloadNonce((n) => n + 1)}
-                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-[#d65d0e] text-[#fbf1c7] hover:bg-[#fe8019] transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-[#3c3836] border border-[#665c54] text-[#fbf1c7] hover:bg-[#504945] transition-colors cursor-pointer"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         <span>Retry</span>
@@ -892,14 +1040,16 @@ export function GruvboxPlayer({
                       >
                         <span>Try {mode === 'sub' ? 'DUB' : 'SUB'}</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={handleLoadMirrors}
-                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border border-[#665c54] bg-[#282828] text-[#fe8019] hover:bg-[#3c3836] transition-colors cursor-pointer"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>Try Web Mirrors</span>
-                      </button>
+                      {!adBlockEnabled && (
+                        <button
+                          type="button"
+                          onClick={handleLoadMirrors}
+                          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border border-[#665c54] bg-[#282828] text-[#fe8019] hover:bg-[#3c3836] transition-colors cursor-pointer"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          <span>Try Web Mirrors</span>
+                        </button>
+                      )}
                       {anime.trailerUrl && (
                         <button
                           type="button"
@@ -947,8 +1097,8 @@ export function GruvboxPlayer({
                 aria-label="Toggle player AdBlock shield"
                 title={
                   adBlockEnabled
-                    ? 'AdBlock On: Hides popup-heavy mirrors (VidSrc, VidRock) and prioritizes ad-free VidNest'
-                    : 'AdBlock Off: Enable to block popup-heavy players'
+                    ? 'AdBlock On: Enforces a strict popup-blocking iframe sandbox. Switch Off to use VidNest/VidLink fast mirrors.'
+                    : 'AdBlock Off: Fast mirrors enabled (external players may open pop-up tabs on click)'
                 }
                 onClick={handleToggleAdBlockSwitch}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
@@ -990,13 +1140,13 @@ export function GruvboxPlayer({
                   })}
                   <span className="text-[11px] text-[var(--gb-fg4)] ml-1">
                     {adBlockEnabled
-                      ? 'Popup-ad players hidden'
+                      ? 'Sandbox locked · Click popups blocked'
                       : visibleSources.length > 1
                         ? 'Switch server if mirror fails'
                         : ''}
                   </span>
                 </div>
-              ) : (
+              ) : !resolution?.sources?.some((s) => s.isEmbed) ? (
                 <label className="inline-flex items-center gap-2 text-xs text-[var(--gb-fg3)]">
                   <span>Quality</span>
                   <select
@@ -1012,6 +1162,10 @@ export function GruvboxPlayer({
                     ))}
                   </select>
                 </label>
+              ) : (
+                <span className="text-xs text-[var(--gb-fg4)]">
+                  Sandbox locked · Click AdBlock Off to show external mirrors
+                </span>
               )}
 
               {!activeSource?.isEmbed && availableSubtitles.length > 0 && (
@@ -1046,16 +1200,46 @@ export function GruvboxPlayer({
               )}
             </div>
 
-            {anime.trailerUrl && (
-              <button
-                type="button"
-                onClick={() => setUseTrailerView((prev) => !prev)}
-                className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg2)] hover:text-[var(--gb-fg0)] cursor-pointer"
-              >
-                {useTrailerView ? 'Back to Episode' : 'Trailer'}
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {canDownload && (
+                <button
+                  type="button"
+                  onClick={handleDownloadEpisode}
+                  disabled={downloadState === 'preparing'}
+                  aria-label={`Download Episode ${episode}`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg1)] hover:border-[var(--gb-green)] hover:text-[var(--gb-green)] disabled:opacity-60 disabled:cursor-wait transition-colors cursor-pointer"
+                >
+                  {downloadState === 'preparing' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--gb-green)]" aria-hidden="true" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 text-[var(--gb-green)]" aria-hidden="true" />
+                  )}
+                  <span>
+                    {downloadState === 'preparing'
+                      ? 'Preparing...'
+                      : downloadState === 'started'
+                        ? 'Downloading...'
+                        : 'Download'}
+                  </span>
+                </button>
+              )}
+
+              {anime.trailerUrl && (
+                <button
+                  type="button"
+                  onClick={() => setUseTrailerView((prev) => !prev)}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg2)] hover:text-[var(--gb-fg0)] cursor-pointer"
+                >
+                  {useTrailerView ? 'Back to Episode' : 'Trailer'}
+                </button>
+              )}
+            </div>
           </div>
+          {downloadError && (
+            <p role="alert" className="text-xs text-[var(--gb-red)] px-1">
+              Download error: {downloadError}
+            </p>
+          )}
         </div>
 
         {/* Right Episode Rail + Quiet Side Partner Card */}

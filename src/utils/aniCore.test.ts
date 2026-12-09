@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildEpisodeDownloadFilename,
   buildPaginationItems,
   buildSearchCandidates,
   buildStaticEmbedSources,
@@ -10,6 +11,8 @@ import {
   formatCountdownSeconds,
   formatPlayerTime,
   getActiveSkipInterval,
+  isDownloadSupportedForSource,
+  isSafeExternalHttpUrl,
   parseAniSkipIntervals,
   parseM3u8Playlist,
   parseSmartSearchQuery,
@@ -154,7 +157,7 @@ test('buildPaginationItems formats numbered page windows and ellipses cleanly', 
   assert.deepEqual(buildPaginationItems(20, 20), [1, 'ellipsis', 17, 18, 19, 20]);
 });
 
-test('buildStaticEmbedSources prioritizes VidLink, VidSrc, and VidRock ahead of VidNest fallback', () => {
+test('buildStaticEmbedSources includes Smashy (Safe) sandbox mirror alongside VidLink, VidSrc, VidRock, and VidNest', () => {
   const tvSources = buildStaticEmbedSources({
     anilistId: 20958,
     episode: 1,
@@ -162,11 +165,13 @@ test('buildStaticEmbedSources prioritizes VidLink, VidSrc, and VidRock ahead of 
     format: 'TV',
     mapping: { tmdbId: 1429, mediaType: 'TV', seasonNumber: 2, episodeNumber: 1 },
   });
-  assert.equal(tvSources.length, 4);
+  assert.equal(tvSources.length, 5);
   assert.equal(tvSources[0].url, 'https://vidlink.pro/tv/1429/2/1?primaryColor=fe8019&autoplay=false');
-  assert.equal(tvSources[1].url, 'https://vidsrc.to/embed/tv/1429/2/1');
-  assert.equal(tvSources[2].url, 'https://vidrock.net/tv/1429/2/1');
-  assert.equal(tvSources[3].url, 'https://vidnest.fun/anime/20958/1/dub?accent=fe8019');
+  assert.equal(tvSources[1].url, 'https://player.smashystream.com/playere.php?tmdb=1429&season=2&episode=1');
+  assert.equal(tvSources[1].sandboxSafe, true);
+  assert.equal(tvSources[2].url, 'https://vidsrc.to/embed/tv/1429/2/1');
+  assert.equal(tvSources[3].url, 'https://vidrock.net/tv/1429/2/1');
+  assert.equal(tvSources[4].url, 'https://vidnest.fun/anime/20958/1/dub?accent=fe8019');
 
   const stringTmdb = buildStaticEmbedSources({
     anilistId: 21,
@@ -175,9 +180,9 @@ test('buildStaticEmbedSources prioritizes VidLink, VidSrc, and VidRock ahead of 
     format: 'TV',
     mapping: { tmdbId: '37854', mediaType: 'TV', seasonNumber: 1, episodeNumber: 1 },
   });
-  assert.equal(stringTmdb.length, 4);
+  assert.equal(stringTmdb.length, 5);
   assert.equal(stringTmdb[0].url, 'https://vidlink.pro/tv/37854/1/1?primaryColor=fe8019&autoplay=false');
-  assert.equal(stringTmdb[1].url, 'https://vidsrc.to/embed/tv/37854/1/1');
+  assert.equal(stringTmdb[1].url, 'https://player.smashystream.com/playere.php?tmdb=37854&season=1&episode=1');
 
   const movieSources = buildStaticEmbedSources({
     anilistId: 21519,
@@ -187,7 +192,8 @@ test('buildStaticEmbedSources prioritizes VidLink, VidSrc, and VidRock ahead of 
     mapping: { tmdbId: 372058, mediaType: 'MOVIE' },
   });
   assert.equal(movieSources[0].url, 'https://vidlink.pro/movie/372058?primaryColor=fe8019&autoplay=false');
-  assert.equal(movieSources[1].url, 'https://vidsrc.to/embed/movie/372058');
+  assert.equal(movieSources[1].url, 'https://player.smashystream.com/playere.php?tmdb=372058');
+  assert.equal(movieSources[2].url, 'https://vidsrc.to/embed/movie/372058');
 
   const fallbackOnly = buildStaticEmbedSources({
     anilistId: 154587,
@@ -198,9 +204,10 @@ test('buildStaticEmbedSources prioritizes VidLink, VidSrc, and VidRock ahead of 
   assert.equal(fallbackOnly.length, 1);
   assert.equal(fallbackOnly[0].server, 'vidnest');
   assert.equal(fallbackOnly[0].isEmbed, true);
+  assert.equal(fallbackOnly[0].sandboxSafe, false);
 });
 
-test('filterStreamSourcesForAdBlock hides popup-ad mirrors and prioritizes VidNest when enabled', () => {
+test('filterStreamSourcesForAdBlock strictly keeps only sandbox-safe mirrors and native HLS when enabled', () => {
   const sources = buildStaticEmbedSources({
     anilistId: 154587,
     episode: 1,
@@ -212,14 +219,22 @@ test('filterStreamSourcesForAdBlock hides popup-ad mirrors and prioritizes VidNe
   const unfiltered = filterStreamSourcesForAdBlock(sources, false);
   assert.deepEqual(
     unfiltered.map((s) => s.server),
-    ['vidlink', 'vidsrc', 'vidrock', 'vidnest']
+    ['vidlink', 'smashystream', 'vidsrc', 'vidrock', 'vidnest']
   );
 
   const filtered = filterStreamSourcesForAdBlock(sources, true);
   assert.deepEqual(
     filtered.map((s) => s.server),
-    ['vidnest', 'vidlink']
+    ['smashystream']
   );
+
+  const noTmdb = buildStaticEmbedSources({
+    anilistId: 154587,
+    episode: 1,
+    mode: 'sub',
+    mapping: null,
+  });
+  assert.deepEqual(filterStreamSourcesForAdBlock(noTmdb, true), []);
 
   const hlsSources: StreamSource[] = [
     { quality: '1080p', server: 'gogo', url: 'https://x/1080.m3u8', referer: '', origin: '', isHls: true },
@@ -227,4 +242,76 @@ test('filterStreamSourcesForAdBlock hides popup-ad mirrors and prioritizes VidNe
   assert.equal(filterStreamSourcesForAdBlock(hlsSources, true).length, 1);
 });
 
+test('isDownloadSupportedForSource only allows downloads when active server supports it', () => {
+  assert.equal(isDownloadSupportedForSource(null), false);
+
+  const embedSource: StreamSource = {
+    quality: 'Smashy (Safe)',
+    server: 'smashystream',
+    url: 'https://player.smashystream.com/playere.php?tmdb=123',
+    referer: '',
+    origin: '',
+    isHls: false,
+    isEmbed: true,
+    sandboxSafe: true,
+  };
+  assert.equal(
+    isDownloadSupportedForSource(embedSource, { resolutionSupportsDownload: true, hasDownloadProxy: true }),
+    false
+  );
+
+  const embedWithUrl: StreamSource = {
+    ...embedSource,
+    downloadUrl: 'https://cdn.example.com/ep1.mp4',
+  };
+  assert.equal(isDownloadSupportedForSource(embedWithUrl), true);
+
+  const hlsWithoutSupport: StreamSource = {
+    quality: '1080p',
+    server: 'megaplay',
+    url: 'https://cdn.example.com/master.m3u8',
+    referer: '',
+    origin: '',
+    isHls: true,
+  };
+  assert.equal(
+    isDownloadSupportedForSource(hlsWithoutSupport, { resolutionSupportsDownload: false, hasDownloadProxy: true }),
+    false
+  );
+  assert.equal(
+    isDownloadSupportedForSource(hlsWithoutSupport, { resolutionSupportsDownload: true, hasDownloadProxy: false }),
+    false
+  );
+
+  const hlsWithServerSupport: StreamSource = {
+    ...hlsWithoutSupport,
+    downloadable: true,
+  };
+  assert.equal(
+    isDownloadSupportedForSource(hlsWithServerSupport, { resolutionSupportsDownload: true, hasDownloadProxy: true }),
+    true
+  );
+
+  const directMp4: StreamSource = {
+    quality: '720p',
+    server: 'direct',
+    url: 'https://cdn.example.com/ep1.mp4',
+    referer: '',
+    origin: '',
+    isHls: false,
+  };
+  assert.equal(isDownloadSupportedForSource(directMp4), true);
+});
+
+test('buildEpisodeDownloadFilename and isSafeExternalHttpUrl sanitize names and reject internal URLs', () => {
+  assert.equal(
+    buildEpisodeDownloadFilename('Frieren: Beyond/Journey? "Special"', 3, 'sub', '1080p', 'mp4'),
+    'Frieren Beyond Journey Special - Ep 3 (SUB 1080p).mp4'
+  );
+  assert.equal(isSafeExternalHttpUrl('https://cdn.example.com/video.m3u8'), true);
+  assert.equal(isSafeExternalHttpUrl('http://127.0.0.1:3000/secret'), false);
+  assert.equal(isSafeExternalHttpUrl('http://localhost/admin'), false);
+  assert.equal(isSafeExternalHttpUrl('http://169.254.169.254/latest'), false);
+  assert.equal(isSafeExternalHttpUrl('file:///etc/passwd'), false);
+});
 
