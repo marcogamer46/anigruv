@@ -126,6 +126,7 @@ export interface AppSettings {
   adBlockEnabled: boolean;
   adBlockStrictApplied?: boolean;
   adBlockDefaultOffApplied?: boolean;
+  modeDefaultSubApplied?: boolean;
   streamServerUrl: string;
 }
 

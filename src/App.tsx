@@ -38,6 +38,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   adBlockEnabled: false,
   adBlockStrictApplied: true,
   adBlockDefaultOffApplied: true,
+  modeDefaultSubApplied: true,
   streamServerUrl: '',
 };
 
@@ -66,13 +67,17 @@ export default function App() {
       const raw = localStorage.getItem(SETTINGS_KEY);
       if (!raw) return DEFAULT_SETTINGS;
       const parsed = JSON.parse(raw) as Partial<AppSettings>;
-      if (!parsed.adBlockDefaultOffApplied) {
+      if (!parsed.adBlockDefaultOffApplied || !parsed.modeDefaultSubApplied) {
         const migrated: AppSettings = {
           ...DEFAULT_SETTINGS,
           ...parsed,
-          adBlockEnabled: false,
+          mode: !parsed.modeDefaultSubApplied ? 'sub' : parsed.mode || 'sub',
+          adBlockEnabled: !parsed.adBlockDefaultOffApplied
+            ? false
+            : Boolean(parsed.adBlockEnabled),
           adBlockStrictApplied: true,
           adBlockDefaultOffApplied: true,
+          modeDefaultSubApplied: true,
         };
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(migrated));
         return migrated;
@@ -105,6 +110,7 @@ export default function App() {
   const [playingSession, setPlayingSession] = useState<{
     anime: AnimeItem;
     episode: number;
+    mode: AppSettings['mode'];
     initialTime?: number;
   } | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
@@ -277,7 +283,12 @@ export default function App() {
     setSelectedSeries(null);
     setShowSuggestions(false);
     const saved = history.find((h) => h.anilistId === anime.id && h.episode === episode);
-    setPlayingSession({ anime, episode, initialTime: saved?.progressSeconds ?? 0 });
+    setPlayingSession({
+      anime,
+      episode,
+      mode: settings.mode,
+      initialTime: saved?.progressSeconds ?? 0,
+    });
   };
 
   const handleSaveProgress = useCallback(
@@ -291,7 +302,7 @@ export default function App() {
         coverImage: a.coverImage,
         episode,
         totalEpisodes: a.episodes,
-        mode: settings.mode,
+        mode: playingSession.mode,
         progressSeconds,
         durationSeconds,
         updatedAt: new Date().toISOString(),
@@ -302,7 +313,7 @@ export default function App() {
         })
         .catch(() => {});
     },
-    [playingSession, settings.mode]
+    [playingSession]
   );
 
   const handleResumeHistory = (entry: HistoryEntry) => {
@@ -329,6 +340,7 @@ export default function App() {
     setPlayingSession({
       anime: animeStub,
       episode: entry.episode,
+      mode: settings.mode,
       initialTime: entry.progressSeconds,
     });
   };
@@ -362,14 +374,14 @@ export default function App() {
                 ? Math.max(playingSession.episode, playingSession.anime.nextAiringEpisode.episode - 1)
                 : playingSession.anime.episodes || Math.max(12, playingSession.episode)
             }
-            mode={settings.mode}
+            mode={playingSession.mode}
             quality={settings.quality}
             initialTime={playingSession.initialTime ?? 0}
             autoSkipIntro={settings.autoSkipIntro}
             autoNextEpisode={settings.autoNextEpisode}
             adBlockEnabled={settings.adBlockEnabled}
             onChangeEpisode={(ep) => setPlayingSession({ ...playingSession, episode: ep, initialTime: 0 })}
-            onChangeMode={(m) => updateSettings({ mode: m })}
+            onChangeMode={(m) => setPlayingSession((prev) => (prev ? { ...prev, mode: m } : prev))}
             onChangeQuality={(q) => updateSettings({ quality: q })}
             onToggleAdBlock={() => updateSettings({ adBlockEnabled: !settings.adBlockEnabled })}
             onSaveProgress={handleSaveProgress}
