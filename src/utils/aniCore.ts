@@ -697,3 +697,34 @@ export function isSafeExternalHttpUrl(rawUrl: string): boolean {
     return false;
   }
 }
+
+/**
+ * When strict AdBlock / No-External-Site shield is active, blocks any anchor
+ * click targeting _blank or navigating to another origin (while allowing
+ * same-origin episode downloads).
+ */
+export function shouldBlockExternalAnchorClick(params: {
+  href: string | null | undefined;
+  target?: string | null;
+  hasDownload?: boolean;
+  currentOrigin: string;
+}): boolean {
+  const href = (params.href || '').trim();
+  if (!href || href.startsWith('#')) return false;
+  if (/^javascript:/i.test(href)) return true;
+
+  try {
+    const parsed = new URL(href, params.currentOrigin);
+    const sameOrigin = parsed.origin === params.currentOrigin;
+    if (params.hasDownload && sameOrigin) {
+      return false;
+    }
+    if ((params.target || '').toLowerCase() === '_blank') {
+      return true;
+    }
+    return !sameOrigin;
+  } catch {
+    return true;
+  }
+}
+

@@ -19,6 +19,7 @@ import {
   pickBestAnimeSlug,
   rankAnimeSearchResults,
   selectStreamQuality,
+  shouldBlockExternalAnchorClick,
 } from './aniCore';
 import type { StreamSource } from '../types/anime';
 
@@ -314,4 +315,54 @@ test('buildEpisodeDownloadFilename and isSafeExternalHttpUrl sanitize names and 
   assert.equal(isSafeExternalHttpUrl('http://169.254.169.254/latest'), false);
   assert.equal(isSafeExternalHttpUrl('file:///etc/passwd'), false);
 });
+
+test('shouldBlockExternalAnchorClick blocks external sites and _blank links while allowing same-origin downloads', () => {
+  const origin = 'https://marcogamer46.github.io';
+  assert.equal(
+    shouldBlockExternalAnchorClick({
+      href: 'https://asiafilm.org/4/123',
+      target: '_blank',
+      hasDownload: false,
+      currentOrigin: origin,
+    }),
+    true
+  );
+  assert.equal(
+    shouldBlockExternalAnchorClick({
+      href: 'https://evil.example.com/ad',
+      target: '',
+      hasDownload: false,
+      currentOrigin: origin,
+    }),
+    true
+  );
+  assert.equal(
+    shouldBlockExternalAnchorClick({
+      href: '/api/download?url=https%3A%2F%2Fcdn.example.com%2Fep.m3u8',
+      target: '',
+      hasDownload: true,
+      currentOrigin: origin,
+    }),
+    false
+  );
+  assert.equal(
+    shouldBlockExternalAnchorClick({
+      href: 'javascript:window.open("https://evil.example.com")',
+      target: '',
+      hasDownload: false,
+      currentOrigin: origin,
+    }),
+    true
+  );
+  assert.equal(
+    shouldBlockExternalAnchorClick({
+      href: '#top',
+      target: '',
+      hasDownload: false,
+      currentOrigin: origin,
+    }),
+    false
+  );
+});
+
 

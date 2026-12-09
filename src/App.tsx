@@ -16,7 +16,7 @@ import {
   saveHistoryEntry,
   searchAnime,
 } from './services/api';
-import { buildPaginationItems, parseSmartSearchQuery } from './utils/aniCore';
+import { buildPaginationItems, parseSmartSearchQuery, shouldBlockExternalAnchorClick } from './utils/aniCore';
 import { TopBar } from './components/TopBar';
 import { AnimeCard } from './components/AnimeCard';
 import { AnimeCover } from './components/AnimeCover';
@@ -128,6 +128,38 @@ export default function App() {
       // ignore
     }
   }, [theme]);
+
+  // Global Zero-External-Site & Popup Blocker when AdBlock is enabled
+  useEffect(() => {
+    if (!settings.adBlockEnabled || typeof window === 'undefined') return;
+    const originalOpen = window.open;
+    window.open = ((..._args: unknown[]) => null) as typeof window.open;
+
+    const onDocumentClick = (e: MouseEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      const anchor = targetEl?.closest?.('a') as HTMLAnchorElement | null;
+      if (!anchor) return;
+      if (
+        shouldBlockExternalAnchorClick({
+          href: anchor.getAttribute('href'),
+          target: anchor.getAttribute('target'),
+          hasDownload: anchor.hasAttribute('download'),
+          currentOrigin: window.location.origin,
+        })
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    document.addEventListener('click', onDocumentClick, true);
+    document.addEventListener('auxclick', onDocumentClick, true);
+    return () => {
+      window.open = originalOpen;
+      document.removeEventListener('click', onDocumentClick, true);
+      document.removeEventListener('auxclick', onDocumentClick, true);
+    };
+  }, [settings.adBlockEnabled]);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => {
@@ -540,7 +572,7 @@ export default function App() {
             {/* Catalog Layout with Quiet Side Rails */}
             <div className="flex items-start gap-5">
               <div className="hidden xl:block w-44 shrink-0 sticky top-24">
-                <AdSlot placement="left-rail" variant="rail" />
+                <AdSlot placement="left-rail" variant="rail" disabled={settings.adBlockEnabled} />
               </div>
 
               <div className="flex-1 min-w-0">
@@ -651,14 +683,14 @@ export default function App() {
 
                     {/* Compact bottom bar shown only on screens where side rails are hidden */}
                     <div className="xl:hidden">
-                      <AdSlot placement="catalog-footer" variant="bar" />
+                      <AdSlot placement="catalog-footer" variant="bar" disabled={settings.adBlockEnabled} />
                     </div>
                   </div>
                 )}
               </div>
 
               <div className="hidden xl:block w-44 shrink-0 sticky top-24">
-                <AdSlot placement="right-rail" variant="rail" />
+                <AdSlot placement="right-rail" variant="rail" disabled={settings.adBlockEnabled} />
               </div>
             </div>
           </section>

@@ -136,16 +136,6 @@ export function GruvboxPlayer({
     [activeSource, downloadBaseUrl, resolution?.supportsDownload]
   );
 
-  // Guard parent window.open when AdBlock shield is active while watching
-  useEffect(() => {
-    if (!adBlockEnabled || typeof window === 'undefined') return;
-    const originalOpen = window.open;
-    window.open = (() => null) as typeof window.open;
-    return () => {
-      window.open = originalOpen;
-    };
-  }, [adBlockEnabled]);
-
   const activeSkip = useMemo(
     () => getActiveSkipInterval(skipIntervals, currentTime),
     [skipIntervals, currentTime]
@@ -708,11 +698,16 @@ export function GruvboxPlayer({
           >
             {useTrailerView && anime.trailerUrl ? (
               <iframe
+                key={`trailer::${adBlockEnabled ? 'sb' : 'open'}`}
                 title={`${anime.displayTitle} official trailer`}
                 src={anime.trailerUrl}
                 className="w-full h-full border-0"
                 allow="autoplay; encrypted-media; fullscreen"
-                allowFullScreen
+                sandbox={
+                  adBlockEnabled
+                    ? 'allow-scripts allow-same-origin allow-presentation'
+                    : undefined
+                }
               />
             ) : activeSource?.isEmbed ? (
               <iframe
@@ -1140,7 +1135,7 @@ export function GruvboxPlayer({
                   })}
                   <span className="text-[11px] text-[var(--gb-fg4)] ml-1">
                     {adBlockEnabled
-                      ? 'Sandbox locked · Click popups blocked'
+                      ? 'Sandbox locked · External sites & popups blocked'
                       : visibleSources.length > 1
                         ? 'Switch server if mirror fails'
                         : ''}
@@ -1164,7 +1159,7 @@ export function GruvboxPlayer({
                 </label>
               ) : (
                 <span className="text-xs text-[var(--gb-fg4)]">
-                  Sandbox locked · Click AdBlock Off to show external mirrors
+                  External sites blocked · Turn AdBlock Off to allow unsandboxed mirrors
                 </span>
               )}
 
@@ -1275,7 +1270,7 @@ export function GruvboxPlayer({
             </div>
           </aside>
 
-          <AdSlot placement="player-side" variant="compact" />
+          <AdSlot placement="player-side" variant="compact" disabled={adBlockEnabled} />
         </div>
       </div>
     </section>

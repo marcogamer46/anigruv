@@ -29,6 +29,7 @@ export type AdVariant = 'rail' | 'compact' | 'bar';
 interface AdSlotProps {
   placement: AdPlacement;
   variant?: AdVariant;
+  disabled?: boolean;
 }
 
 function buildBannerSrcDoc(key: string, host: string, width: number, height: number): string {
@@ -49,7 +50,7 @@ function buildBannerSrcDoc(key: string, host: string, width: number, height: num
 </html>`;
 }
 
-export function AdSlot({ placement, variant = 'bar' }: AdSlotProps) {
+export function AdSlot({ placement, variant = 'bar', disabled = false }: AdSlotProps) {
   const [dismissed, setDismissed] = useState(false);
 
   const bannerKey =
@@ -63,7 +64,7 @@ export function AdSlot({ placement, variant = 'bar' }: AdSlotProps) {
 
   const smartlink = placement === 'player-side' ? PLAYER_SMARTLINK : CATALOG_SMARTLINK;
 
-  if (dismissed || (!bannerKey && !smartlink)) {
+  if (disabled || dismissed || (!bannerKey && !smartlink)) {
     return null;
   }
 
