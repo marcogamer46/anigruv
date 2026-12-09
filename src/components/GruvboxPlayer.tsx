@@ -1128,8 +1128,8 @@ export function GruvboxPlayer({
                 aria-label="Toggle player AdBlock shield"
                 title={
                   adBlockEnabled
-                    ? 'AdBlock On: Enforces a strict popup-blocking iframe sandbox. Switch Off to use VidNest/VidLink fast mirrors.'
-                    : 'AdBlock Off: Fast mirrors enabled (external players may open pop-up tabs on click)'
+                    ? 'AdBlock On: Enforces a strict popup-blocking iframe sandbox. Switch Off to use VidLink main server.'
+                    : 'AdBlock Off: VidLink main server & fast mirrors enabled'
                 }
                 onClick={handleToggleAdBlockSwitch}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
@@ -1173,7 +1173,7 @@ export function GruvboxPlayer({
                     {adBlockEnabled
                       ? 'Sandbox locked · External sites & popups blocked'
                       : visibleSources.length > 1
-                        ? 'Switch server if mirror fails'
+                        ? 'VidLink main server · Switch server if mirror fails'
                         : ''}
                   </span>
                 </div>

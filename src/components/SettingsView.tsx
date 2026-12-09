@@ -137,7 +137,7 @@ export function SettingsView({ theme, onToggleTheme, settings, onUpdateSettings 
           <div>
             <h2 className="font-display text-sm font-semibold text-[var(--gb-fg0)]">Player AdBlock Shield</h2>
             <p className="text-xs text-[var(--gb-fg3)] mt-0.5">
-              Completely blocks opening external sites, pop-up tabs, partner links, and embed redirects (turn off only to allow unsandboxed VidNest/VidLink mirrors)
+              Blocks pop-up tabs, partner links, and external redirects inside sandboxed mirrors (default Off so VidLink plays as the main server)
             </p>
           </div>
           <button

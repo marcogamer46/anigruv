@@ -35,8 +35,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   quality: 'best',
   autoSkipIntro: false,
   autoNextEpisode: true,
-  adBlockEnabled: true,
+  adBlockEnabled: false,
   adBlockStrictApplied: true,
+  adBlockDefaultOffApplied: true,
   streamServerUrl: '',
 };
 
@@ -65,12 +66,13 @@ export default function App() {
       const raw = localStorage.getItem(SETTINGS_KEY);
       if (!raw) return DEFAULT_SETTINGS;
       const parsed = JSON.parse(raw) as Partial<AppSettings>;
-      if (!parsed.adBlockStrictApplied) {
+      if (!parsed.adBlockDefaultOffApplied) {
         const migrated: AppSettings = {
           ...DEFAULT_SETTINGS,
           ...parsed,
-          adBlockEnabled: true,
+          adBlockEnabled: false,
           adBlockStrictApplied: true,
+          adBlockDefaultOffApplied: true,
         };
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(migrated));
         return migrated;

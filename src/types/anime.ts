@@ -125,6 +125,7 @@ export interface AppSettings {
   autoNextEpisode: boolean;
   adBlockEnabled: boolean;
   adBlockStrictApplied?: boolean;
+  adBlockDefaultOffApplied?: boolean;
   streamServerUrl: string;
 }
 
