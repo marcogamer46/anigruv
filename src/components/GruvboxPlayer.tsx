@@ -107,6 +107,7 @@ export function GruvboxPlayer({
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
   const [downloadState, setDownloadState] = useState<'idle' | 'preparing' | 'started'>('idle');
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const hlsProxyBase = getHlsProxyBaseUrl();
@@ -521,15 +522,30 @@ export function GruvboxPlayer({
   const toggleFullscreen = useCallback(() => {
     const el = containerRef.current;
     if (!el) return;
-    if (!document.fullscreenElement) {
-      el.requestFullscreen?.().catch(() => {});
-    } else {
+    if (document.fullscreenElement) {
       document.exitFullscreen?.().catch(() => {});
+      setIsMaximized(false);
+      return;
     }
-  }, []);
+    if (isMaximized) {
+      setIsMaximized(false);
+      return;
+    }
+    if (document.fullscreenEnabled !== false && typeof el.requestFullscreen === 'function') {
+      el.requestFullscreen()
+        .then(() => setIsMaximized(false))
+        .catch(() => setIsMaximized(true));
+    } else {
+      setIsMaximized(true);
+    }
+  }, [isMaximized]);
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => {
+      const active = Boolean(document.fullscreenElement);
+      setIsFullscreen(active);
+      if (active) setIsMaximized(false);
+    };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
@@ -541,7 +557,10 @@ export function GruvboxPlayer({
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
         return;
       }
-      if (e.key === ' ' || e.key.toLowerCase() === 'k') {
+      if (e.key === 'Escape' && isMaximized) {
+        e.preventDefault();
+        setIsMaximized(false);
+      } else if (e.key === ' ' || e.key.toLowerCase() === 'k') {
         e.preventDefault();
         togglePlay();
       } else if (e.key === 'ArrowRight' || e.key.toLowerCase() === 'l') {
@@ -563,7 +582,7 @@ export function GruvboxPlayer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeSkip, handleSkipInterval, seekBy, toggleFullscreen, togglePlay]);
+  }, [activeSkip, handleSkipInterval, isMaximized, seekBy, toggleFullscreen, togglePlay]);
 
   const handlePiP = async () => {
     const video = videoRef.current;
@@ -694,15 +713,31 @@ export function GruvboxPlayer({
                 hideControlsTimerRef.current = setTimeout(() => setControlsVisible(false), 350);
               }
             }}
-            className="relative w-full aspect-video rounded-xl overflow-hidden border border-[var(--gb-border)] bg-[#1d2021] text-[#ebdbb2]"
+            className={
+              isMaximized
+                ? 'fixed inset-0 z-50 w-screen h-screen overflow-hidden bg-black text-[#ebdbb2]'
+                : 'relative w-full aspect-video rounded-xl overflow-hidden border border-[var(--gb-border)] bg-[#1d2021] text-[#ebdbb2]'
+            }
           >
+            {isMaximized && (
+              <button
+                type="button"
+                onClick={() => setIsMaximized(false)}
+                aria-label="Exit maximized window"
+                className="absolute top-3 right-3 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[#504945] bg-[#1d2021]/90 text-[#fbf1c7] hover:bg-[#3c3836] backdrop-blur-sm cursor-pointer"
+              >
+                <Minimize className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Restore</span>
+              </button>
+            )}
             {useTrailerView && anime.trailerUrl ? (
               <iframe
                 key={`trailer::${adBlockEnabled ? 'sb' : 'open'}`}
                 title={`${anime.displayTitle} official trailer`}
                 src={anime.trailerUrl}
                 className="w-full h-full border-0"
-                allow="autoplay; encrypted-media; fullscreen"
+                allowFullScreen
+                allow="autoplay *; fullscreen *; picture-in-picture *; encrypted-media *"
                 sandbox={
                   adBlockEnabled
                     ? 'allow-scripts allow-same-origin allow-presentation'
@@ -715,7 +750,8 @@ export function GruvboxPlayer({
                 title={`${anime.displayTitle} Episode ${episode} (${activeSource.quality})`}
                 src={activeSource.url}
                 className="w-full h-full border-0 bg-black"
-                allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+                allowFullScreen
+                allow="autoplay *; fullscreen *; picture-in-picture *; encrypted-media *"
                 sandbox={
                   adBlockEnabled || activeSource.sandboxSafe
                     ? 'allow-scripts allow-same-origin allow-forms allow-presentation'
@@ -980,10 +1016,10 @@ export function GruvboxPlayer({
                       <button
                         type="button"
                         onClick={toggleFullscreen}
-                        aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                        aria-label={isFullscreen || isMaximized ? 'Exit fullscreen' : 'Enter fullscreen'}
                         className="inline-flex items-center justify-center w-9 h-9 rounded-lg hover:bg-[#3c3836] text-[#ebdbb2] cursor-pointer"
                       >
-                        {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                        {isFullscreen || isMaximized ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
                       </button>
                     </div>
                   </div>
@@ -1228,6 +1264,20 @@ export function GruvboxPlayer({
                   {useTrailerView ? 'Back to Episode' : 'Trailer'}
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                aria-label={isFullscreen || isMaximized ? 'Exit fullscreen' : 'Maximize player window'}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-[var(--gb-border)] bg-[var(--gb-bg0)] text-[var(--gb-fg1)] hover:border-[var(--gb-orange)] hover:text-[var(--gb-orange)] transition-colors cursor-pointer"
+              >
+                {isFullscreen || isMaximized ? (
+                  <Minimize className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <Maximize className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>{isFullscreen || isMaximized ? 'Restore' : 'Fullscreen'}</span>
+              </button>
             </div>
           </div>
           {downloadError && (
