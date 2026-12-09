@@ -169,12 +169,13 @@ test('buildStaticEmbedSources includes Smashy (Safe) sandbox mirror alongside Vi
     mapping: { tmdbId: 1429, mediaType: 'TV', seasonNumber: 2, episodeNumber: 1 },
   });
   assert.equal(tvSources.length, 5);
-  assert.equal(tvSources[0].url, 'https://vidlink.pro/tv/1429/2/1?primaryColor=fe8019&autoplay=false');
-  assert.equal(tvSources[1].url, 'https://player.smashystream.com/playere.php?tmdb=1429&season=2&episode=1');
-  assert.equal(tvSources[1].sandboxSafe, true);
-  assert.equal(tvSources[2].url, 'https://vidsrc.to/embed/tv/1429/2/1');
-  assert.equal(tvSources[3].url, 'https://vidrock.net/tv/1429/2/1');
-  assert.equal(tvSources[4].url, 'https://vidnest.fun/anime/20958/1/dub?accent=fe8019');
+  assert.equal(tvSources[0].server, 'vidnest');
+  assert.equal(tvSources[0].url, 'https://vidnest.fun/anime/20958/1/dub?accent=fe8019');
+  assert.equal(tvSources[1].url, 'https://vidlink.pro/tv/1429/2/1?primaryColor=fe8019&autoplay=false');
+  assert.equal(tvSources[2].url, 'https://player.smashystream.com/playere.php?tmdb=1429&season=2&episode=1');
+  assert.equal(tvSources[2].sandboxSafe, true);
+  assert.equal(tvSources[3].url, 'https://vidsrc.to/embed/tv/1429/2/1');
+  assert.equal(tvSources[4].url, 'https://vidrock.net/tv/1429/2/1');
 
   const stringTmdb = buildStaticEmbedSources({
     anilistId: 21,

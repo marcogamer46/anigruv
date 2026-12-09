@@ -591,7 +591,7 @@ export function buildStaticEmbedSources(params: {
     }
   }
 
-  sources.push({
+  const vidNestSource: StreamSource = {
     quality: 'VidNest',
     server: 'vidnest',
     url: `https://vidnest.fun/anime/${anilistId}/${episode}/${mode}?accent=fe8019`,
@@ -600,7 +600,13 @@ export function buildStaticEmbedSources(params: {
     isHls: false,
     isEmbed: true,
     sandboxSafe: false,
-  });
+  };
+
+  if (mode === 'dub') {
+    return [vidNestSource, ...sources];
+  }
+
+  sources.push(vidNestSource);
 
   return sources;
 }

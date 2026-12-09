@@ -1171,9 +1171,13 @@ export function GruvboxPlayer({
                   })}
                   <span className="text-[11px] text-[var(--gb-fg4)] ml-1">
                     {adBlockEnabled
-                      ? 'Sandbox locked · External sites & popups blocked'
+                      ? mode === 'dub'
+                        ? 'Sandbox locked · Turn AdBlock Off for VidNest Dub'
+                        : 'Sandbox locked · External sites & popups blocked'
                       : visibleSources.length > 1
-                        ? 'VidLink main server · Switch server if mirror fails'
+                        ? activeSource.server === 'vidnest' && mode === 'dub'
+                          ? 'VidNest Dub active · Switch server if mirror fails'
+                          : 'VidLink main server · Switch server if mirror fails'
                         : ''}
                   </span>
                 </div>
